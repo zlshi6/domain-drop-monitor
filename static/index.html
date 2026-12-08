@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DomainDrop Monitor · 域名抢注监控与比价工作台</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; }
+    .tab-active { background: #2563eb; color: #fff; box-shadow: 0 4px 12px rgba(37,99,235,.25); }
+    .glass-card { background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+  <!-- 顶部导航 -->
+  <header class="bg-slate-900 text-white sticky top-0 z-30 shadow-md">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center font-bold text-lg shadow">D</div>
+        <div>
+          <h1 class="font-bold text-base sm:text-lg leading-tight">DomainDrop Monitor <span class="text-xs font-normal px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full ml-1">Docker 全栈版</span></h1>
+          <p class="text-xs text-slate-400">后端直连 RDAP/WHOIS · 自动续费伪延期校正 · 24/7 持久化监控推送</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <span id="nextRunBadge" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          下次巡检：<b id="nextRunText">加载中...</b>
+        </span>
+        <button id="authBtn" onclick="promptPassword()" class="hidden px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30">
+          🔐 输入访问密码
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6">
+    <!-- 功能切换 Tabs -->
+    <div class="flex flex-wrap gap-2 mb-6 bg-white p-1.5 rounded-2xl shadow-sm border border-slate-200/80">
+      <button onclick="switchTab('query')" id="tab-query" class="tab-btn tab-active px-4 py-2 rounded-xl text-sm font-medium transition">🔍 域名查询与释放推演</button>
+      <button onclick="switchTab('monitor')" id="tab-monitor" class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">📡 后台监控队列 <span id="monitorCountBadge" class="ml-1 px-1.5 py-0.5 text-xs rounded-full bg-slate-200 text-slate-700">0</span></button>
+      <button onclick="switchTab('prices')" id="tab-prices" class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">💰 注册商比价矩阵</button>
+      <button onclick="switchTab('notify')" id="tab-notify" class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">🔔 推送渠道 & 巡检日志</button>
+    </div>
+
+    <!-- 全局提示 Toast -->
+    <div id="toast" class="fixed bottom-5 right-5 z-50 hidden max-w-md px-4 py-3 rounded-xl shadow-xl text-sm font-medium text-white bg-slate-900"></div>
+
+    <!-- ==================== TAB 1: 查询与释放推演 ==================== -->
+    <section id="panel-query" class="tab-panel space-y-6">
+      <div class="glass-card rounded-2xl p-5 shadow-sm border border-slate-200">
+        <div class="flex flex-col sm:flex-row gap-3">
+          <input id="queryInput" type="text" placeholder="输入要查询的域名，例如 example.com（由 Docker 后端直连 RDAP/WHOIS，无跨域限制）"
+            class="flex-1 px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
+            onkeydown="if(event.key==='Enter') runQuery()" />
+          <button onclick="runQuery()" id="queryBtn"
+            class="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl text-sm shadow transition flex items-center justify-center gap-2">
+            <span>实时查询</span>
+          </button>
+        </div>
+
+        <!-- 场景演示按钮 -->
+        <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
+          <span class="text-slate-500">模拟演练场景：</span>
+          <button onclick="loadDemo('pseudo_renew')" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100">⚠️ 自动续费伪延期 (clientHold · 2027-11-12)</button>
+          <button onclick="loadDemo('expired_30')" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200">刚过期 30 天</button>
+          <button onclick="loadDemo('redemption')" class="px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 hover:bg-purple-100">高价赎回期 (redemptionPeriod)</button>
+          <button onclick="loadDemo('pending_delete')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100">删除等待期 (pendingDelete)</button>
+          <button onclick="loadDemo('available')" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100">已释放可注册 (404)</button>
+        </div>
+      </div>
+
+      <!-- 查询结果展示区 -->
+      <div id="resultContainer" class="space-y-5"></div>
+    </section>
+
+    <!-- ==================== TAB 2: 后台监控队列 ==================== -->
+    <section id="panel-monitor" class="tab-panel hidden space-y-5">
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="font-bold text-base text-slate-900">24/7 Docker 后端持久化监控队列</h2>
+          <p class="text-xs text-slate-500 mt-0.5">配置与状态持久化保存在容器卷 <code class="bg-slate-100 px-1.5 py-0.5 rounded">/app/data/store.json</code>，关闭网页后仍持续巡检推送。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="checkAllNow()" id="checkAllBtn" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm">
+            🔄 立即全量巡检
+          </button>
+          <button onclick="fetchState()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium">
+            刷新列表
+          </button>
+        </div>
+      </div>
+
+      <!-- 快速添加监控栏 -->
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-wrap items-center gap-3">
+        <input id="quickAddDomain" type="text" placeholder="快速加入监控域名，如 target.com"
+          class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+        <label class="flex items-center gap-1.5 text-xs text-slate-600">
+          宽限期
+          <input id="quickAddGrace" type="number" min="30" max="45" value="35" class="w-16 px-2 py-1.5 border rounded-lg text-center" /> 天
+        </label>
+        <label class="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+          <input id="quickAddFix" type="checkbox" class="rounded text-blue-600" />
+          强制按自动续费伪延期 (-1年)
+        </label>
+        <button onclick="quickAddMonitored()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium">
+          + 加入监控
+        </button>
+      </div>
+
+      <div id="monitorList" class="grid grid-cols-1 gap-4"></div>
+    </section>
+
+    <!-- ==================== TAB 3: 注册商价格横向对比 ==================== -->
+    <section id="panel-prices" class="tab-panel hidden space-y-5">
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+          <div>
+            <h2 class="font-bold text-base">主流域名注册商价格横向对比</h2>
+            <p class="text-xs text-slate-500 mt-0.5">参考常规公开价（不含限时首单券，按 1 USD ≈ 7.25 CNY 折算），自动高亮最低价。</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-sm">
+            <select id="tldSelect" onchange="renderPrices()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-medium">
+              <option value=".com">.com</option>
+              <option value=".net">.net</option>
+              <option value=".org">.org</option>
+              <option value=".xyz">.xyz</option>
+              <option value=".io">.io</option>
+              <option value=".ai">.ai</option>
+              <option value=".dev">.dev</option>
+              <option value=".app">.app</option>
+              <option value=".me">.me</option>
+              <option value=".cn">.cn</option>
+            </select>
+            <select id="sortPriceSelect" onchange="renderPrices()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white">
+              <option value="total3">按 3 年总成本排序</option>
+              <option value="reg">按首年注册价排序</option>
+              <option value="renew">按续费价排序</option>
+            </select>
+            <button onclick="toggleCurrency()" id="currencyBtn" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white font-medium">
+              币种：CNY (¥)
+            </button>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 text-xs bg-slate-50">
+                <th class="py-3 px-4 rounded-tl-xl">注册商</th>
+                <th class="py-3 px-4">首年注册</th>
+                <th class="py-3 px-4">续费价格</th>
+                <th class="py-3 px-4">转入价格</th>
+                <th class="py-3 px-4">3 年持有总价</th>
+                <th class="py-3 px-4">隐私保护 / 特点</th>
+                <th class="py-3 px-4 rounded-tr-xl text-right">直达</th>
+              </tr>
+            </thead>
+            <tbody id="priceTableBody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: 推送渠道配置 & 日志 ==================== -->
+    <section id="panel-notify" class="tab-panel hidden space-y-6">
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div>
+            <h2 class="font-bold text-base">多渠道告警推送与定时巡检设置</h2>
+            <p class="text-xs text-slate-500 mt-0.5">当监控域名进入赎回期、删除等待期、状态发生变更或变为 404 可注册时，后端自动实时推送。</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="testNotify()" id="testNotifyBtn" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium">
+              🧪 发送测试通知
+            </button>
+            <button onclick="saveSettings()" id="saveSettingsBtn" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow">
+              💾 保存配置
+            </button>
+          </div>
+        </div>
+
+        <!-- 巡检周期 -->
+        <div class="flex flex-wrap items-center gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 text-sm">
+          <span class="font-medium text-slate-700">⏱ 后台自动巡检间隔：</span>
+          <input id="cfgInterval" type="number" min="5" max="1440" value="30" class="w-24 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-semibold" />
+          <span class="text-slate-600">分钟（建议 15~60 分钟；进入 pendingDelete 后可临时调小至 5~10 分钟）</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- 1. 邮箱 SMTP -->
+          <div class="p-4 rounded-xl border border-slate-200 space-y-3">
+            <label class="flex items-center justify-between cursor-pointer">
+              <span class="font-semibold text-sm">📧 邮箱推送 (SMTP)</span>
+              <input id="emEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
+            </label>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <input id="emHost" placeholder="SMTP 服务器 (如 smtp.qq.com)" class="px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="emPort" type="number" placeholder="端口 (465/587)" class="px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="emUser" placeholder="发件邮箱账号" class="px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="emPass" type="password" placeholder="授权码 / SMTP 密码" class="px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="emTo" placeholder="收件邮箱 (多个用逗号隔开)" class="col-span-2 px-3 py-2 rounded-lg border border-slate-300" />
+            </div>
+            <label class="flex items-center gap-1.5 text-xs text-slate-600">
+              <input id="emSsl" type="checkbox" checked /> 启用 SSL/TLS (465端口勾选)
+            </label>
+          </div>
+
+          <!-- 2. 企业微信 -->
+          <div class="p-4 rounded-xl border border-slate-200 space-y-3">
+            <label class="flex items-center justify-between cursor-pointer">
+              <span class="font-semibold text-sm">💬 企业微信群机器人</span>
+              <input id="wcEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
+            </label>
+            <input id="wcUrl" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
+            <p class="text-xs text-slate-400">在企业微信群 -> 添加群机器人 -> 复制 Webhook 地址即可。</p>
+          </div>
+
+          <!-- 3. Telegram Bot -->
+          <div class="p-4 rounded-xl border border-slate-200 space-y-3">
+            <label class="flex items-center justify-between cursor-pointer">
+              <span class="font-semibold text-sm">✈️ Telegram Bot</span>
+              <input id="tgEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
+            </label>
+            <div class="space-y-2 text-xs">
+              <input id="tgToken" placeholder="Bot Token (来自 @BotFather)" class="w-full px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="tgChatId" placeholder="Chat ID (个人/群组 ID)" class="w-full px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="tgApiBase" placeholder="API 地址 (默认 https://api.telegram.org，可填反代)" class="w-full px-3 py-2 rounded-lg border border-slate-300" />
+            </div>
+          </div>
+
+          <!-- 4. 软糖 / 方糖 Server酱 -->
+          <div class="p-4 rounded-xl border border-slate-200 space-y-3">
+            <label class="flex items-center justify-between cursor-pointer">
+              <span class="font-semibold text-sm">🍬 软糖 / 方糖 (Server酱)</span>
+              <input id="scEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
+            </label>
+            <input id="scKey" placeholder="输入 SendKey (自动兼容 Turbo SCT... 与 Server酱3 sctp...)" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
+            <p class="text-xs text-slate-400">支持微信服务号/App 实时强提醒，同时兼容 Server酱 Turbo 与 Server酱³。</p>
+          </div>
+
+          <!-- 5. 自定义 Webhook -->
+          <div class="p-4 rounded-xl border border-slate-200 space-y-3 md:col-span-2">
+            <label class="flex items-center justify-between cursor-pointer">
+              <span class="font-semibold text-sm">🔗 自定义 Webhook (POST JSON)</span>
+              <input id="whEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
+            </label>
+            <input id="whUrl" placeholder="https://your-hook.example.com/notify (兼容 Bark/Gotify/飞书/钉钉中转)" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 运行日志 -->
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-sm text-slate-900">📋 后台巡检与推送日志（最近 100 条）</h3>
+          <div class="flex gap-2">
+            <button onclick="fetchState()" class="text-xs px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200">刷新</button>
+            <button onclick="clearLogs()" class="text-xs px-3 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100">清空日志</button>
+          </div>
+        </div>
+        <div id="logsContainer" class="max-h-80 overflow-y-auto bg-slate-900 text-slate-200 rounded-xl p-3 font-mono text-xs space-y-1.5"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // =========================================================
+    // 全局状态与工具
+    // =========================================================
+    const USD_TO_CNY = 7.25;
+    let currency = 'CNY';
+    let currentResult = null;
+    let appState = { settings: {}, domains: [], logs: [] };
+    let adminPassword = localStorage.getItem('ddm_admin_pwd') || '';
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = `fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-xl shadow-xl text-sm font-medium text-white ${isError ? 'bg-rose-600' : 'bg-slate-900'}`;
+      el.classList.remove('hidden');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
+    }
+
+    async function apiFetch(path, options = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+      if (adminPassword) headers['X-Admin-Password'] = adminPassword;
+      const resp = await fetch(`./api/${path.replace(/^\/+/, '')}`, { ...options, headers });
+      if (resp.status === 401) {
+        document.getElementById('authBtn').classList.remove('hidden');
+        showToast('需要输入管理密码（请点击右上角输入）', true);
+        throw new Error('Unauthorized');
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
+      return data;
+    }
+
+    function promptPassword() {
+      const pwd = prompt('请输入环境变量 ADMIN_PASSWORD 设置的管理密码：', adminPassword);
+      if (pwd !== null) {
+        adminPassword = pwd;
+        localStorage.setItem('ddm_admin_pwd', pwd);
+        fetchState();
+      }
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
+      document.getElementById(`panel-${tab}`).classList.remove('hidden');
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.remove('tab-active');
+        btn.classList.add('text-slate-600', 'hover:bg-slate-100');
+      });
+      const active = document.getElementById(`tab-${tab}`);
+      active.classList.add('tab-active');
+      active.classList.remove('text-slate-600', 'hover:bg-slate-100');
+      if (tab === 'monitor' || tab === 'notify') fetchState();
+    }
+
+    // =========================================================
+    // 1. 域名查询 & 生命周期交互推演
+    // =========================================================
+    async function runQuery(customOpts = {}) {
+      const domain = (customOpts.domain || document.getElementById('queryInput').value || '').trim();
+      if (!domain) return showToast('请先输入域名', true);
+      const btn = document.getElementById('queryBtn');
+      btn.disabled = true;
+      btn.textContent = '查询中...';
+      try {
+        const params = new URLSearchParams({ domain, grace_days: customOpts.grace_days || 35 });
+        if (customOpts.auto_renew_fix !== undefined && customOpts.auto_renew_fix !== null) {
+          params.set('auto_renew_fix', customOpts.auto_renew_fix);
+        }
+        if (customOpts.custom_expiry) params.set('custom_expiry', customOpts.custom_expiry);
+        const data = await apiFetch(`whois?${params.toString()}`);
+        currentResult = { ...data, isDemo: false, grace_days: customOpts.grace_days || 35, custom_expiry: customOpts.custom_expiry || '' };
+        renderResult();
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '实时查询';
+      }
+    }
+
+    function calcLocalLifecycle(rawExpiryStr, statuses, available, graceDays, applyFix, customExpiry) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const fmt = d => {
+        const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      };
+      const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+
+      if (available) {
+        return {
+          phase: 'available', phase_label: '可注册 (404 未注册/已释放)', phase_step: 5,
+          pseudo_renew_suspected: false, auto_renew_applied: false,
+          raw_expiry: null, effective_expiry: null, days_expired: null,
+          earliest_drop: fmt(today), latest_drop: fmt(today), target_drop: fmt(today),
+          days_to_earliest_drop: 0, auction_risk: false,
+          summary: '该域名当前未在注册局记录中，可能已开放注册，请立即核实抢注！'
+        };
+      }
+
+      const baseStr = (customExpiry || rawExpiryStr || '').slice(0, 10);
+      if (!baseStr) return null;
+      const [yy, mm, dd] = baseStr.split('-').map(Number);
+      const rawDate = new Date(yy, mm - 1, dd);
+      const normSt = (statuses || []).map(s => s.toLowerCase().replace(/[\s_-]+/g, ''));
+      const daysUntilRaw = Math.round((rawDate - today) / 86400000);
+      const hasHold = normSt.some(s => ['clienthold', 'serverhold', 'autorenewperiod'].includes(s));
+      const pseudoSuspected = !customExpiry && daysUntilRaw >= 260 && daysUntilRaw <= 400 && hasHold;
+
+      const effDate = (!customExpiry && applyFix) ? new Date(yy - 1, mm - 1, dd) : rawDate;
+      const daysExpired = Math.round((today - effDate) / 86400000);
+      const graceMin = addDays(effDate, 30);
+      const graceMax = addDays(effDate, 45);
+      const graceTarget = addDays(effDate, Number(graceDays || 35));
+      const redMin = addDays(graceMin, 30);
+      const redMax = addDays(graceMax, 30);
+      const redTarget = addDays(graceTarget, 30);
+      const dropMin = addDays(redMin, 5);
+      const dropMax = addDays(redMax, 5);
+      const dropTarget = addDays(redTarget, 5);
+
+      let phase = 'active', phaseLabel = '正常有效期内', step = 1, summary = '';
+      if (normSt.includes('pendingdelete')) {
+        phase = 'pending_delete'; phaseLabel = '删除等待期 (pendingDelete · 5天内释放)'; step = 4;
+        summary = '域名已进入最后 5 天删除等待期，彻底不可续费赎回，请锁定北京时间凌晨 02:00~03:00！';
+      } else if (normSt.includes('redemptionperiod')) {
+        phase = 'redemption'; phaseLabel = '高价赎回期 (redemptionPeriod · 固定30天)'; step = 3;
+        summary = '域名已进入高价赎回期，说明原持有人未续费且未被拍走，距释放约 35 天内。';
+      } else if (daysExpired < 0) {
+        summary = `域名尚在有效期内，距离到期还有 ${-daysExpired} 天。`;
+      } else if (daysExpired <= 45) {
+        phase = applyFix ? 'grace_auto_renew' : 'grace';
+        phaseLabel = applyFix ? `自动续费伪延期 / 宽限期 (实际已过期 ${daysExpired} 天)` : `续费宽限期 (已过期 ${daysExpired} 天)`;
+        step = 2;
+        summary = `实际到期日为 ${fmt(effDate)}（已过期 ${daysExpired} 天）。若未被原持有人续费或送入过期拍卖，预计将于 ${fmt(dropMin)} ~ ${fmt(dropMax)} 开放注册。`;
+      } else if (daysExpired <= 75) {
+        phase = 'redemption'; phaseLabel = `预计处于赎回期阶段 (已过期 ${daysExpired} 天)`; step = 3;
+        summary = '按时间推算已进入或临近赎回期，请密切监控状态变为 redemptionPeriod。';
+      } else {
+        phase = 'pending_delete'; phaseLabel = `临近删除/释放窗口 (已过期 ${daysExpired} 天)`; step = 4;
+        summary = '已超常规周期，请密切留意释放状态。';
+      }
+
+      return {
+        phase, phase_label: phaseLabel, phase_step: step,
+        pseudo_renew_suspected: pseudoSuspected, auto_renew_applied: Boolean(applyFix),
+        raw_expiry: fmt(rawDate), effective_expiry: fmt(effDate), days_expired: daysExpired,
+        grace_end_min: fmt(graceMin), grace_end_max: fmt(graceMax),
+        redemption_end_min: fmt(redMin), redemption_end_max: fmt(redMax),
+        earliest_drop: fmt(dropMin), latest_drop: fmt(dropMax), target_drop: fmt(dropTarget),
+        days_to_earliest_drop: Math.max(0, Math.round((dropMin - today) / 86400000)),
+        auction_risk: (phase === 'grace' || phase === 'grace_auto_renew') && daysExpired >= 15 && daysExpired <= 45,
+        summary
+      };
+    }
+
+    function loadDemo(type) {
+      const today = new Date();
+      const fmt = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+      const shift = days => { const x = new Date(today); x.setDate(x.getDate() + days); return fmt(x); };
+
+      const demos = {
+        pseudo_renew: {
+          domain: 'demo-clienthold.com', available: false, source: '模拟场景 (自动续费伪延期)',
+          registrar: 'Alibaba Cloud / GoDaddy (示例)',
+          raw_expiry: '2027-11-12', created: '2018-11-12', updated: '2026-11-13',
+          statuses: ['clientHold', 'autoRenewPeriod', 'clientTransferProhibited'],
+          status_details: [
+            { code: 'clientHold', desc: '注册商暂停解析 (常见于过期停服/欠费)' },
+            { code: 'autoRenewPeriod', desc: '注册局自动续费宽限期 (常见+1年伪延期)' },
+            { code: 'clientTransferProhibited', desc: '禁止转移' }
+          ],
+          nameservers: ['ns1.expired-parking.com', 'ns2.expired-parking.com'],
+          auto_renew_fix: true
+        },
+        expired_30: {
+          domain: 'demo-expired30.com', available: false, source: '模拟场景 (过期30天)',
+          registrar: 'Namecheap, Inc.', raw_expiry: shift(-30), created: '2020-05-01', updated: shift(-29),
+          statuses: ['clientHold'], status_details: [{ code: 'clientHold', desc: '注册商暂停解析 (常见于过期停服/欠费)' }],
+          nameservers: ['dns1.registrar-servers.com'], auto_renew_fix: false
+        },
+        redemption: {
+          domain: 'demo-redemption.net', available: false, source: '模拟场景 (高价赎回期)',
+          registrar: 'Dynadot Inc', raw_expiry: shift(-50), created: '2019-01-10', updated: shift(-10),
+          statuses: ['redemptionPeriod'], status_details: [{ code: 'redemptionPeriod', desc: '高价赎回期 (固定30天，原持有人基本放弃)' }],
+          nameservers: [], auto_renew_fix: false
+        },
+        pending_delete: {
+          domain: 'demo-dropping.org', available: false, source: '模拟场景 (删除等待期)',
+          registrar: 'Porkbun LLC', raw_expiry: shift(-72), created: '2017-03-20', updated: shift(-2),
+          statuses: ['pendingDelete'], status_details: [{ code: 'pendingDelete', desc: '删除等待期 (固定5天，不可赎回，即将释放！)' }],
+          nameservers: [], auto_renew_fix: false
+        },
+        available: {
+          domain: 'demo-available-now.com', available: true, source: '模拟场景 (404 可注册)',
+          registrar: null, raw_expiry: null, created: null, updated: null,
+          statuses: [], status_details: [], nameservers: [], auto_renew_fix: false
+        }
+      };
+
+      const d = demos[type];
+      document.getElementById('queryInput').value = d.domain;
+      const lc = calcLocalLifecycle(d.raw_expiry, d.statuses, d.available, 35, d.auto_renew_fix, '');
+      currentResult = { ...d, lifecycle: lc, isDemo: true, grace_days: 35, custom_expiry: '' };
+      renderResult();
+    }
+
+    function recalcCurrent() {
+      if (!currentResult) return;
+      const grace = Number(document.getElementById('graceSlider')?.value || 35);
+      const fix = Boolean(document.getElementById('fixToggle')?.checked);
+      const customExp = document.getElementById('customExpInput')?.value || '';
+      currentResult.grace_days = grace;
+      currentResult.custom_expiry = customExp;
+      const lc = calcLocalLifecycle(
+        currentResult.raw_expiry, currentResult.statuses, currentResult.available, grace, fix, customExp
+      );
+      if (lc) {
+        currentResult.lifecycle = lc;
+        renderResult();
+      }
+    }
+
+    async function addCurrentToMonitor() {
+      if (!currentResult) return;
+      if (currentResult.isDemo) {
+        return showToast('当前为模拟演示域名，请输入您的真实域名查询后再加入监控', true);
+      }
+      try {
+        await apiFetch('domains', {
+          method: 'POST',
+          body: JSON.stringify({
+            domain: currentResult.domain,
+            grace_days: currentResult.grace_days || 35,
+            auto_renew_fix: currentResult.lifecycle?.auto_renew_applied,
+            custom_expiry: currentResult.custom_expiry || ''
+          })
+        });
+        showToast(`已将 ${currentResult.domain} 加入 24/7 Docker 后台监控队列！`);
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function renderResult() {
+      const box = document.getElementById('resultContainer');
+      if (!currentResult) { box.innerHTML = ''; return; }
+      const r = currentResult;
+      const lc = r.lifecycle;
+      const steps = [
+        { idx: 1, name: '正常有效期', desc: '持有人正常使用' },
+        { idx: 2, name: '续费宽限期', desc: '30~45天 (可能伪延期+1年)' },
+        { idx: 3, name: '高价赎回期', desc: 'redemptionPeriod · 30天' },
+        { idx: 4, name: '删除等待期', desc: 'pendingDelete · 5天' },
+        { idx: 5, name: '开放注册', desc: '02:00~03:00 批次释放' }
+      ];
+
+      box.innerHTML = `
+        ${lc.pseudo_renew_suspected ? `
+          <div class="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-3">
+            <span class="text-xl">⚠️</span>
+            <div class="text-sm">
+              <div class="font-bold">检测到「注册局自动续费伪延期 (+1年)」典型特征！</div>
+              <p class="mt-1 text-amber-800">WHOIS 显示到期日为 <b>${lc.raw_expiry}</b>，但域名处于 <b>clientHold / autoRenewPeriod</b> 状态。根据注册局规则，这通常表示域名已于 <b>${lc.effective_expiry}</b> 到期，目前系统已自动为您减 1 年推演真实释放窗口。</p>
+            </div>
+          </div>
+        ` : ''}
+
+        ${lc.auction_risk ? `
+          <div class="p-3.5 rounded-2xl bg-orange-50 border border-orange-200 text-orange-900 text-xs flex items-center gap-2.5">
+            <span class="text-base">🔨</span>
+            <span><b>过期拍卖风险提示：</b>域名正处于宽限期中后期（过期 15~45 天），部分合作注册商（如 GoDaddy / 阿里云 / Namecheap）可能会将优质域名送入过期拍卖。请持续监控是否进入 <code>redemptionPeriod</code>——一旦进入即确认未被拍走！</span>
+          </div>
+        ` : ''}
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <!-- 左侧核心信息 -->
+          <div class="lg:col-span-2 bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-5">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div class="flex items-center gap-2">
+                  <h2 class="text-2xl font-bold text-slate-900">${r.domain}</h2>
+                  ${r.isDemo ? '<span class="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">演示数据</span>' : `<span class="text-xs px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">${r.source || 'RDAP'}</span>`}
+                </div>
+                <p class="text-sm font-medium mt-1 ${lc.phase==='available' ? 'text-emerald-600' : lc.phase==='pending_delete' ? 'text-rose-600' : 'text-blue-700'}">${lc.phase_label}</p>
+              </div>
+              <button onclick="addCurrentToMonitor()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition">
+                + 加入 24/7 后台监控
+              </button>
+            </div>
+
+            <!-- 5阶段进度条 -->
+            <div class="grid grid-cols-5 gap-2">
+              ${steps.map(s => {
+                const active = lc.phase_step === s.idx;
+                const passed = lc.phase_step > s.idx;
+                return `
+                  <div class="p-2.5 rounded-xl border text-center ${active ? 'bg-blue-600 text-white border-blue-600 shadow' : passed ? 'bg-blue-50 text-blue-800 border-blue-200' : 'bg-slate-50 text-slate-400 border-slate-200'}">
+                    <div class="text-xs font-bold">${s.idx}. ${s.name}</div>
+                    <div class="text-[11px] mt-0.5 opacity-85 hidden sm:block">${s.desc}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <!-- 释放窗口高亮卡片 -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div class="text-xs text-slate-500">真实/校正到期日</div>
+                <div class="text-lg font-bold text-slate-900 mt-0.5">${lc.effective_expiry || '-'}</div>
+                <div class="text-xs text-slate-400">${lc.raw_expiry && lc.auto_renew_applied ? `WHOIS 原始显示: ${lc.raw_expiry}` : (lc.days_expired > 0 ? `已过期 ${lc.days_expired} 天` : '正常')}</div>
+              </div>
+              <div class="p-3.5 rounded-xl bg-blue-50 border border-blue-200">
+                <div class="text-xs text-blue-700">预计开放注册区间 (最早 ~ 最晚)</div>
+                <div class="text-base font-bold text-blue-900 mt-0.5">${lc.earliest_drop || '-'} ~ ${lc.latest_drop || '-'}</div>
+                <div class="text-xs text-blue-600">按 ${r.grace_days || 35} 天宽限期目标日：<b>${lc.target_drop || '-'}</b></div>
+              </div>
+              <div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                <div class="text-xs text-emerald-700">距最早释放窗口倒计时</div>
+                <div class="text-2xl font-bold text-emerald-800 mt-0.5">${lc.days_to_earliest_drop !== null ? lc.days_to_earliest_drop + ' 天' : '-'}</div>
+                <div class="text-xs text-emerald-600">国际域名常于北京时间 02:00~03:00 释放</div>
+              </div>
+            </div>
+
+            <p class="text-sm text-slate-700 bg-slate-50 p-3.5 rounded-xl border border-slate-200/70">${lc.summary}</p>
+
+            <!-- EPP 状态与详细信息 -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div>
+                <div class="font-semibold text-slate-700 mb-2">EPP 域名状态码</div>
+                <div class="space-y-1.5">
+                  ${(r.status_details || []).length ? r.status_details.map(st => `
+                    <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200/70">
+                      <code class="font-semibold text-slate-800">${st.code}</code>
+                      <span class="text-slate-500 text-right">${st.desc}</span>
+                    </div>
+                  `).join('') : '<div class="text-slate-400">无状态码（可能已删除/未注册）</div>'}
+                </div>
+              </div>
+              <div class="space-y-2">
+                <div class="font-semibold text-slate-700">WHOIS / RDAP 元数据</div>
+                <div class="p-3 rounded-lg bg-slate-50 border border-slate-200/70 space-y-1.5 text-slate-600">
+                  <div><b>注册商：</b>${r.registrar || '-'}</div>
+                  <div><b>注册日期：</b>${(r.created || '-').slice(0,10)}</div>
+                  <div><b>最近更新：</b>${(r.updated || '-').slice(0,10)}</div>
+                  <div><b>DNS 服务器：</b>${(r.nameservers || []).join(', ') || '-'}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右侧参数微调 -->
+          <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4">
+            <h3 class="font-bold text-sm text-slate-900">🎛️ 释放时间推演微调</h3>
+            <label class="flex items-center justify-between p-3 rounded-xl bg-amber-50/70 border border-amber-200 cursor-pointer">
+              <div>
+                <div class="text-xs font-bold text-amber-900">按自动续费伪延期校正 (-1年)</div>
+                <div class="text-[11px] text-amber-700">适用于 WHOIS 提前+1年且 clientHold</div>
+              </div>
+              <input id="fixToggle" type="checkbox" ${lc.auto_renew_applied ? 'checked' : ''} onchange="recalcCurrent()" class="w-4 h-4 rounded text-amber-600" />
+            </label>
+
+            <div>
+              <div class="flex justify-between text-xs font-medium text-slate-700 mb-1">
+                <span>注册商续费宽限期</span>
+                <span class="font-bold text-blue-600">${r.grace_days || 35} 天</span>
+              </div>
+              <input id="graceSlider" type="range" min="30" max="45" value="${r.grace_days || 35}" oninput="recalcCurrent()" class="w-full accent-blue-600" />
+              <div class="flex justify-between text-[11px] text-slate-400"><span>30天(最快)</span><span>35天(常见)</span><span>45天(最慢)</span></div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">手动指定真实到期日（可选）</label>
+              <input id="customExpInput" type="date" value="${r.custom_expiry || ''}" onchange="recalcCurrent()" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+            </div>
+
+            ${lc.grace_end_min ? `
+              <div class="pt-3 border-t border-slate-100 space-y-2 text-xs">
+                <div class="font-semibold text-slate-700">关键节点时间表</div>
+                <div class="flex justify-between"><span class="text-slate-500">宽限期结束：</span><b>${lc.grace_end_min} ~ ${lc.grace_end_max}</b></div>
+                <div class="flex justify-between"><span class="text-slate-500">赎回期结束：</span><b>${lc.redemption_end_min} ~ ${lc.redemption_end_max}</b></div>
+                <div class="flex justify-between text-blue-700"><span>开放注册释放：</span><b>${lc.earliest_drop} ~ ${lc.latest_drop}</b></div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================
+    // 2. 后台监控列表管理
+    // =========================================================
+    async function fetchState() {
+      try {
+        const data = await apiFetch('state');
+        appState = data;
+        document.getElementById('nextRunText').textContent = data.next_run_time || '-';
+        document.getElementById('monitorCountBadge').textContent = (data.domains || []).length;
+        renderMonitorList();
+        populateSettingsForm();
+        renderLogs();
+      } catch (e) {
+        if (e.message !== 'Unauthorized') showToast('加载后台状态失败：' + e.message, true);
+      }
+    }
+
+    async function quickAddMonitored() {
+      const domain = document.getElementById('quickAddDomain').value.trim();
+      if (!domain) return showToast('请输入域名', true);
+      const grace = Number(document.getElementById('quickAddGrace').value || 35);
+      const fix = document.getElementById('quickAddFix').checked ? true : null;
+      try {
+        await apiFetch('domains', {
+          method: 'POST',
+          body: JSON.stringify({ domain, grace_days: grace, auto_renew_fix: fix })
+        });
+        document.getElementById('quickAddDomain').value = '';
+        showToast(`已将 ${domain} 加入后台监控`);
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function refreshOneDomain(domain) {
+      showToast(`正在实时刷新 ${domain}...`);
+      try {
+        await apiFetch(`domains/${encodeURIComponent(domain)}/check`, { method: 'POST' });
+        showToast(`${domain} 刷新完成`);
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function toggleMonitorFix(domain, currentFix) {
+      try {
+        await apiFetch(`domains/${encodeURIComponent(domain)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ auto_renew_fix: !currentFix })
+        });
+        showToast(`已切换 ${domain} 的伪延期(-1年)校正状态`);
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function deleteMonitored(domain) {
+      if (!confirm(`确定要将 ${domain} 移出监控列表吗？`)) return;
+      try {
+        await apiFetch(`domains/${encodeURIComponent(domain)}`, { method: 'DELETE' });
+        showToast(`已移出 ${domain}`);
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function checkAllNow() {
+      const btn = document.getElementById('checkAllBtn');
+      btn.disabled = true;
+      btn.textContent = '全量巡检中...';
+      try {
+        const res = await apiFetch('check-now', { method: 'POST' });
+        showToast(`全量巡检完成，共检测 ${res.checked_count} 个域名`);
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 立即全量巡检';
+      }
+    }
+
+    function renderMonitorList() {
+      const box = document.getElementById('monitorList');
+      const list = appState.domains || [];
+      if (!list.length) {
+        box.innerHTML = `<div class="bg-white rounded-2xl p-10 text-center text-slate-400 border border-dashed border-slate-300">暂无监控域名，可在上方输入域名或在「域名查询」页一键添加。</div>`;
+        return;
+      }
+      box.innerHTML = list.map(d => {
+        const badgeColor = d.phase === 'available' ? 'bg-emerald-100 text-emerald-800'
+          : d.phase === 'pending_delete' ? 'bg-rose-100 text-rose-800'
+          : d.phase === 'redemption' ? 'bg-purple-100 text-purple-800'
+          : 'bg-amber-100 text-amber-800';
+        return `
+          <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div class="space-y-1.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-bold text-lg text-slate-900">${d.domain}</span>
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${badgeColor}">${d.phase_label}</span>
+                ${d.auto_renew_fix ? '<span class="px-2 py-0.5 rounded-full text-xs bg-amber-50 text-amber-700 border border-amber-200">伪延期 -1年校正</span>' : ''}
+                ${d.auction_risk ? '<span class="px-2 py-0.5 rounded-full text-xs bg-orange-50 text-orange-700 border border-orange-200">⚠️ 拍卖风险期</span>' : ''}
+              </div>
+              <div class="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                <span>注册商：<b>${d.registrar || '-'}</b></span>
+                <span>WHOIS到期：<b>${d.raw_expiry || '-'}</b></span>
+                <span>校正到期：<b>${d.effective_expiry || '-'}</b></span>
+                <span>预计释放：<b>${d.earliest_drop} ~ ${d.latest_drop}</b></span>
+                <span>上次检测：${d.last_checked || '-'}</span>
+              </div>
+              <div class="flex flex-wrap gap-1.5 pt-0.5">
+                ${(d.statuses || []).map(st => `<code class="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700">${st}</code>`).join('') || '<span class="text-xs text-emerald-600">无 EPP 锁定状态</span>'}
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs shrink-0">
+              <button onclick="toggleMonitorFix('${d.domain}', ${Boolean(d.auto_renew_fix)})" class="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50">
+                ${d.auto_renew_fix ? '取消-1年校正' : '启用-1年校正'}
+              </button>
+              <button onclick="refreshOneDomain('${d.domain}')" class="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-medium">立即检测</button>
+              <button onclick="deleteMonitored('${d.domain}')" class="px-3 py-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 font-medium">删除</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // =========================================================
+    // 3. 注册商价格矩阵
+    // =========================================================
+    const REGISTRAR_PRICES = [
+      { name: 'Cloudflare Registrar', url: 'https://domains.cloudflare.com/', note: '成本价无加价 · 免费隐私保护 · 需绑卡/PayPal', prices: { '.com':[10.44,10.44,10.44], '.net':[11.84,11.84,11.84], '.org':[10.11,10.11,10.11], '.xyz':[10.00,10.00,10.00], '.io':[42.00,42.00,42.00], '.ai':[70.00,70.00,70.00], '.dev':[12.00,12.00,12.00], '.app':[14.00,14.00,14.00], '.me':[16.00,16.00,16.00] } },
+      { name: 'Spaceship', url: 'https://www.spaceship.com/', note: '首年极低价 · 支持支付宝 · 免费隐私保护', prices: { '.com':[9.08,10.18,9.98], '.net':[10.88,11.48,11.18], '.org':[8.48,10.48,9.98], '.xyz':[1.98,10.98,9.98], '.io':[32.98,42.98,39.98], '.ai':[69.98,69.98,69.98], '.dev':[11.48,12.48,11.98], '.app':[13.48,14.48,13.98], '.me':[6.98,16.98,15.98] } },
+      { name: 'Porkbun', url: 'https://porkbun.com/', note: '口碑极佳 · 免费隐私与SSL · 续费透明', prices: { '.com':[11.06,11.06,10.44], '.net':[12.52,12.52,11.84], '.org':[10.74,10.74,10.11], '.xyz':[2.10,12.98,12.98], '.io':[34.99,45.99,45.99], '.ai':[72.40,72.40,72.40], '.dev':[12.87,12.87,12.87], '.app':[14.87,14.87,14.87], '.me':[6.88,17.50,17.50] } },
+      { name: 'Dynadot', url: 'https://www.dynadot.com/', note: '支持支付宝/微信 · 自带过期抢注通道', prices: { '.com':[10.19,10.88,10.88], '.net':[11.99,12.49,12.49], '.org':[10.49,10.99,10.99], '.xyz':[1.99,12.99,12.99], '.io':[32.99,44.99,44.99], '.ai':[71.99,71.99,71.99], '.dev':[12.99,13.99,13.99], '.app':[14.99,15.99,15.99], '.me':[6.99,17.99,17.99] } },
+      { name: 'Namecheap', url: 'https://www.namecheap.com/', note: '老牌大厂 · 首年优惠多 · 续费略高', prices: { '.com':[10.28,16.98,10.98], '.net':[12.98,17.98,13.48], '.org':[9.98,15.98,11.48], '.xyz':[2.00,15.98,14.98], '.io':[34.98,54.98,48.98], '.ai':[79.98,89.98,79.98], '.dev':[14.98,17.98,16.98], '.app':[16.98,19.98,18.98], '.me':[6.98,19.98,18.98] } },
+      { name: '阿里云 (万网)', url: 'https://wanwang.aliyun.com/', note: '国内备案方便 · 支付宝/微信 · 需实名', prices: { '.com':[11.45,12.28,11.45], '.net':[12.28,13.66,12.28], '.org':[12.41,13.66,12.41], '.xyz':[2.20,13.66,12.41], '.io':[52.00,58.00,52.00], '.me':[9.50,24.00,22.00], '.cn':[4.83,5.38,4.83] } },
+      { name: '腾讯云 (DNSPod)', url: 'https://dnspod.cloud.tencent.com/', note: '国内备案方便 · 微信支付 · 需实名', prices: { '.com':[11.45,12.28,11.45], '.net':[12.28,13.66,12.28], '.org':[12.41,13.66,12.41], '.xyz':[2.07,13.66,12.41], '.io':[51.00,57.00,51.00], '.me':[9.60,24.00,22.00], '.cn':[4.83,5.38,4.83] } },
+      { name: 'GoDaddy', url: 'https://www.godaddy.com/', note: '全球最大 · 续费偏高 · 过期拍卖核心平台', prices: { '.com':[11.99,21.99,11.99], '.net':[14.99,24.99,14.99], '.org':[9.99,22.99,11.99], '.xyz':[2.99,19.99,16.99], '.io':[49.99,64.99,54.99], '.ai':[89.99,99.99,89.99], '.dev':[19.99,24.99,19.99], '.app':[19.99,24.99,19.99], '.me':[9.99,24.99,19.99] } }
+    ];
+
+    function fmtMoney(usd) {
+      return currency === 'CNY' ? `¥${(usd * USD_TO_CNY).toFixed(1)}` : `$${usd.toFixed(2)}`;
+    }
+
+    function toggleCurrency() {
+      currency = currency === 'CNY' ? 'USD' : 'CNY';
+      document.getElementById('currencyBtn').textContent = currency === 'CNY' ? '币种：CNY (¥)' : '币种：USD ($)';
+      renderPrices();
+    }
+
+    function renderPrices() {
+      const tld = document.getElementById('tldSelect').value;
+      const sortBy = document.getElementById('sortPriceSelect').value;
+      const rows = REGISTRAR_PRICES
+        .filter(r => r.prices[tld])
+        .map(r => {
+          const [reg, renew, transfer] = r.prices[tld];
+          return { ...r, reg, renew, transfer, total3: reg + renew * 2 };
+        })
+        .sort((a, b) => a[sortBy] - b[sortBy]);
+
+      const minReg = Math.min(...rows.map(r => r.reg));
+      const minRenew = Math.min(...rows.map(r => r.renew));
+      const minTotal = Math.min(...rows.map(r => r.total3));
+
+      document.getElementById('priceTableBody').innerHTML = rows.map(r => `
+        <tr class="hover:bg-slate-50/80">
+          <td class="py-3 px-4 font-semibold text-slate-900">${r.name}</td>
+          <td class="py-3 px-4 ${r.reg === minReg ? 'text-emerald-600 font-bold' : ''}">${fmtMoney(r.reg)} ${r.reg === minReg ? '<span class="text-[10px] px-1.5 py-0.5 bg-emerald-100 rounded ml-1">最低</span>' : ''}</td>
+          <td class="py-3 px-4 ${r.renew === minRenew ? 'text-emerald-600 font-bold' : ''}">${fmtMoney(r.renew)}</td>
+          <td class="py-3 px-4 text-slate-600">${fmtMoney(r.transfer)}</td>
+          <td class="py-3 px-4 font-semibold ${r.total3 === minTotal ? 'text-blue-600' : 'text-slate-800'}">${fmtMoney(r.total3)} ${r.total3 === minTotal ? '<span class="text-[10px] px-1.5 py-0.5 bg-blue-100 text-blue-700 rounded ml-1">最划算</span>' : ''}</td>
+          <td class="py-3 px-4 text-xs text-slate-500">${r.note}</td>
+          <td class="py-3 px-4 text-right"><a href="${r.url}" target="_blank" class="text-xs px-3 py-1 rounded-lg bg-slate-100 hover:bg-blue-600 hover:text-white transition">官网 ↗</a></td>
+        </tr>
+      `).join('');
+    }
+
+    // =========================================================
+    // 4. 推送配置 & 日志
+    // =========================================================
+    function populateSettingsForm() {
+      const s = appState.settings || {};
+      const n = s.notify || {};
+      document.getElementById('cfgInterval').value = s.check_interval_minutes || 30;
+      const em = n.email || {};
+      document.getElementById('emEnabled').checked = Boolean(em.enabled);
+      document.getElementById('emHost').value = em.smtp_host || '';
+      document.getElementById('emPort').value = em.smtp_port || 465;
+      document.getElementById('emUser').value = em.smtp_user || '';
+      document.getElementById('emPass').value = em.smtp_pass || '';
+      document.getElementById('emTo').value = em.to_email || '';
+      document.getElementById('emSsl').checked = em.use_ssl !== false;
+
+      const wc = n.wecom || {};
+      document.getElementById('wcEnabled').checked = Boolean(wc.enabled);
+      document.getElementById('wcUrl').value = wc.webhook_url || '';
+
+      const tg = n.telegram || {};
+      document.getElementById('tgEnabled').checked = Boolean(tg.enabled);
+      document.getElementById('tgToken').value = tg.bot_token || '';
+      document.getElementById('tgChatId').value = tg.chat_id || '';
+      document.getElementById('tgApiBase').value = tg.api_base || 'https://api.telegram.org';
+
+      const sc = n.serverchan || {};
+      document.getElementById('scEnabled').checked = Boolean(sc.enabled);
+      document.getElementById('scKey').value = sc.sendkey || '';
+
+      const wh = n.webhook || {};
+      document.getElementById('whEnabled').checked = Boolean(wh.enabled);
+      document.getElementById('whUrl').value = wh.url || '';
+    }
+
+    async function saveSettings() {
+      const payload = {
+        check_interval_minutes: Number(document.getElementById('cfgInterval').value || 30),
+        notify: {
+          email: {
+            enabled: document.getElementById('emEnabled').checked,
+            smtp_host: document.getElementById('emHost').value.trim(),
+            smtp_port: Number(document.getElementById('emPort').value || 465),
+            smtp_user: document.getElementById('emUser').value.trim(),
+            smtp_pass: document.getElementById('emPass').value,
+            to_email: document.getElementById('emTo').value.trim(),
+            use_ssl: document.getElementById('emSsl').checked
+          },
+          wecom: {
+            enabled: document.getElementById('wcEnabled').checked,
+            webhook_url: document.getElementById('wcUrl').value.trim()
+          },
+          telegram: {
+            enabled: document.getElementById('tgEnabled').checked,
+            bot_token: document.getElementById('tgToken').value.trim(),
+            chat_id: document.getElementById('tgChatId').value.trim(),
+            api_base: document.getElementById('tgApiBase').value.trim() || 'https://api.telegram.org'
+          },
+          serverchan: {
+            enabled: document.getElementById('scEnabled').checked,
+            sendkey: document.getElementById('scKey').value.trim()
+          },
+          webhook: {
+            enabled: document.getElementById('whEnabled').checked,
+            url: document.getElementById('whUrl').value.trim()
+          }
+        }
+      };
+      try {
+        await apiFetch('settings', { method: 'POST', body: JSON.stringify(payload) });
+        showToast('推送与定时巡检配置已持久化保存！');
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function testNotify() {
+      const btn = document.getElementById('testNotifyBtn');
+      btn.disabled = true;
+      btn.textContent = '发送中...';
+      try {
+        await saveSettings();
+        const res = await apiFetch('notify/test', { method: 'POST' });
+        if (!res.ok) {
+          showToast(res.msg || '未启用任何推送渠道', true);
+        } else {
+          const summary = Object.entries(res.results).map(([k, v]) => `${k}:${v.ok ? '成功' : '失败(' + v.msg + ')'}`).join(' | ');
+          showToast(`测试完成 -> ${summary}`, Object.values(res.results).some(v => !v.ok));
+          fetchState();
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🧪 发送测试通知';
+      }
+    }
+
+    async function clearLogs() {
+      try {
+        await apiFetch('logs', { method: 'DELETE' });
+        showToast('日志已清空');
+        fetchState();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function renderLogs() {
+      const box = document.getElementById('logsContainer');
+      const logs = appState.logs || [];
+      if (!logs.length) {
+        box.innerHTML = '<div class="text-slate-500">暂无运行日志</div>';
+        return;
+      }
+      box.innerHTML = logs.map(l => {
+        const cls = l.level === 'CRITICAL' ? 'text-rose-400 font-bold'
+          : l.level === 'HIGH' ? 'text-amber-300 font-semibold'
+          : l.level === 'ERROR' ? 'text-red-400'
+          : l.level === 'WARN' ? 'text-yellow-300'
+          : 'text-emerald-300';
+        return `<div><span class="text-slate-500">[${l.time}]</span> <span class="${cls}">[${l.level}]</span> <span class="text-sky-300">[${l.domain}]</span> ${l.message}</div>`;
+      }).join('');
+    }
+
+    // 页面初始化
+    (async () => {
+      renderPrices();
+      loadDemo('pseudo_renew');
+      try {
+        const auth = await fetch('./api/auth/status').then(r => r.json());
+        if (auth.password_required) document.getElementById('authBtn').classList.remove('hidden');
+      } catch (_) {}
+      fetchState();
+    })();
+  </script>
+</body>
+</html>

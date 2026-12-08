@@ -1,0 +1,16 @@
+services:
+  domain-drop-monitor:
+    image: zlshi/domain-drop-monitor:latest
+    # 如需本地直接构建，可取消下面这行注释并执行 docker compose up -d --build
+    # build: .
+    container_name: domain-drop-monitor
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8080
+      # 可选：设置网页访问密码（留空则无需登录）
+      - ADMIN_PASSWORD=
+    volumes:
+      - ./data:/app/data
