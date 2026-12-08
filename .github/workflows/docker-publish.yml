@@ -7,15 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       custom_tag:
-        description: "自定义镜像标签（可选，留空则自动按北京时间日期打标，如 20261208 与 20261208-5）"
+        description: "自定义附加标签（可选，留空则自动生成日期标签并更新 latest）"
         required: false
         default: ""
         type: string
-      also_tag_latest:
-        description: "是否同时更新 latest 标签"
-        required: false
-        default: false
-        type: boolean
 
 jobs:
   docker:
@@ -28,11 +23,9 @@ jobs:
         id: date_tag
         run: |
           DATE_STR=$(TZ=Asia/Shanghai date +'%Y%m%d')
-          DATETIME_STR=$(TZ=Asia/Shanghai date +'%Y%m%d-%H%M')
           echo "date=${DATE_STR}" >> "$GITHUB_OUTPUT"
           echo "date_run=${DATE_STR}-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "datetime=${DATETIME_STR}" >> "$GITHUB_OUTPUT"
-          echo "将生成日期标签: ${DATE_STR} 和 ${DATE_STR}-${GITHUB_RUN_NUMBER}"
+          echo "将生成标签: ${DATE_STR}, ${DATE_STR}-${GITHUB_RUN_NUMBER}, latest"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -46,7 +39,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Extract Docker metadata (date & semver tags)
+      - name: Extract Docker metadata (date, semver & latest tags)
         id: meta
         uses: docker/metadata-action@v5
         with:
@@ -54,10 +47,10 @@ jobs:
           tags: |
             type=raw,value=${{ steps.date_tag.outputs.date }}
             type=raw,value=${{ steps.date_tag.outputs.date_run }}
+            type=raw,value=latest
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=${{ inputs.custom_tag }},enable=${{ inputs.custom_tag != '' }}
-            type=raw,value=latest,enable=${{ inputs.also_tag_latest == true }}
 
       - name: Build and push (amd64 + arm64)
         uses: docker/build-push-action@v6
