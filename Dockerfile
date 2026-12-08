@@ -3,7 +3,8 @@ FROM python:3.11-slim
 ENV TZ=Asia/Shanghai \
     PYTHONUNBUFFERED=1 \
     DATA_DIR=/app/data \
-    PORT=8080
+    PORT=8080 \
+    REQUIRE_LOGIN_FOR_ALL=false
 
 WORKDIR /app
 

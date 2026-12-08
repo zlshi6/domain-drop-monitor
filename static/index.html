@@ -14,35 +14,96 @@
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 min-h-screen">
+  <!-- 全站登录门禁遮罩（仅在 REQUIRE_LOGIN_FOR_ALL=true 且未登录时显示） -->
+  <div id="fullGateOverlay" class="hidden fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-lg">🔐</div>
+        <div>
+          <h2 class="font-bold text-lg text-slate-900" id="fullGateTitle">DomainDrop Monitor 访问验证</h2>
+          <p class="text-xs text-slate-500" id="fullGateDesc">已启用全站隐私保护，请验证管理员密码后继续。</p>
+        </div>
+      </div>
+      <div class="space-y-3">
+        <input id="fullGatePwd" type="password" placeholder="输入管理员密码"
+          class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+          onkeydown="if(event.key==='Enter') submitAuth('full')" />
+        <input id="fullGatePwdConfirm" type="password" placeholder="再次确认密码（首次初始化）"
+          class="hidden w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+          onkeydown="if(event.key==='Enter') submitAuth('full')" />
+        <button onclick="submitAuth('full')" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm shadow">
+          确认进入
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 管理员登录 / 首次初始化弹窗 -->
+  <div id="loginModal" class="hidden fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base text-slate-900" id="modalAuthTitle">🔐 管理员登录</h3>
+          <p class="text-xs text-slate-500 mt-0.5" id="modalAuthDesc">登录后可查看和管理后台监控队列、推送密钥与巡检日志。</p>
+        </div>
+        <button onclick="closeLoginModal()" class="text-slate-400 hover:text-slate-700 text-xl leading-none">&times;</button>
+      </div>
+      <div class="space-y-3">
+        <input id="modalPwd" type="password" placeholder="输入管理员密码"
+          class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+          onkeydown="if(event.key==='Enter') submitAuth('modal')" />
+        <input id="modalPwdConfirm" type="password" placeholder="再次确认密码（至少 6 位）"
+          class="hidden w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+          onkeydown="if(event.key==='Enter') submitAuth('modal')" />
+        <div class="flex gap-2">
+          <button onclick="closeLoginModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium text-sm">取消</button>
+          <button onclick="submitAuth('modal')" id="modalAuthBtn" class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm shadow">登录后台</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 顶部导航 -->
   <header class="bg-slate-900 text-white sticky top-0 z-30 shadow-md">
     <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-3">
         <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center font-bold text-lg shadow">D</div>
         <div>
-          <h1 class="font-bold text-base sm:text-lg leading-tight">DomainDrop Monitor <span class="text-xs font-normal px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full ml-1">Docker 全栈版</span></h1>
-          <p class="text-xs text-slate-400">后端直连 RDAP/WHOIS · 自动续费伪延期校正 · 24/7 持久化监控推送</p>
+          <h1 class="font-bold text-base sm:text-lg leading-tight">
+            DomainDrop Monitor
+            <span class="text-xs font-normal px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full ml-1">安全加固版 v2.1</span>
+          </h1>
+          <p class="text-xs text-slate-400">后端直连 RDAP/WHOIS · 自动续费伪延期校正 · 隐私隔离的 24/7 监控</p>
         </div>
       </div>
-      <div class="flex items-center gap-3 text-xs">
+      <div class="flex items-center gap-2.5 text-xs">
         <span id="nextRunBadge" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          下次巡检：<b id="nextRunText">加载中...</b>
+          下次巡检：<b id="nextRunText">-</b>
         </span>
-        <button id="authBtn" onclick="promptPassword()" class="hidden px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30">
-          🔐 输入访问密码
+        <button id="loginOpenBtn" onclick="openLoginModal()" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium shadow">
+          🔐 管理员登录
+        </button>
+        <button id="logoutBtn" onclick="doLogout()" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 border border-slate-700 transition">
+          退出管理
         </button>
       </div>
     </div>
   </header>
 
   <main class="max-w-7xl mx-auto px-4 py-6">
+    <!-- 未登录状态隐私保护提示条 -->
+    <div id="guestNotice" class="hidden mb-5 px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+      <span>🛡️ <b>隐私保护已启用：</b>后台监控队列、推送通道密钥与运行日志已隐藏，仅管理员登录后可见。</span>
+      <button onclick="openLoginModal()" class="text-blue-600 font-semibold hover:underline">立即登录管理后台 →</button>
+    </div>
+
     <!-- 功能切换 Tabs -->
     <div class="flex flex-wrap gap-2 mb-6 bg-white p-1.5 rounded-2xl shadow-sm border border-slate-200/80">
       <button onclick="switchTab('query')" id="tab-query" class="tab-btn tab-active px-4 py-2 rounded-xl text-sm font-medium transition">🔍 域名查询与释放推演</button>
-      <button onclick="switchTab('monitor')" id="tab-monitor" class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">📡 后台监控队列 <span id="monitorCountBadge" class="ml-1 px-1.5 py-0.5 text-xs rounded-full bg-slate-200 text-slate-700">0</span></button>
       <button onclick="switchTab('prices')" id="tab-prices" class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">💰 注册商比价矩阵</button>
-      <button onclick="switchTab('notify')" id="tab-notify" class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">🔔 推送渠道 & 巡检日志</button>
+      <button onclick="switchTab('monitor')" id="tab-monitor" class="tab-btn admin-only hidden px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">📡 后台监控队列 <span id="monitorCountBadge" class="ml-1 px-1.5 py-0.5 text-xs rounded-full bg-slate-200 text-slate-700">0</span></button>
+      <button onclick="switchTab('notify')" id="tab-notify" class="tab-btn admin-only hidden px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">🔔 推送配置 & 安全日志</button>
     </div>
 
     <!-- 全局提示 Toast -->
@@ -61,7 +122,6 @@
           </button>
         </div>
 
-        <!-- 场景演示按钮 -->
         <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
           <span class="text-slate-500">模拟演练场景：</span>
           <button onclick="loadDemo('pseudo_renew')" class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100">⚠️ 自动续费伪延期 (clientHold · 2027-11-12)</button>
@@ -72,48 +132,10 @@
         </div>
       </div>
 
-      <!-- 查询结果展示区 -->
       <div id="resultContainer" class="space-y-5"></div>
     </section>
 
-    <!-- ==================== TAB 2: 后台监控队列 ==================== -->
-    <section id="panel-monitor" class="tab-panel hidden space-y-5">
-      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 class="font-bold text-base text-slate-900">24/7 Docker 后端持久化监控队列</h2>
-          <p class="text-xs text-slate-500 mt-0.5">配置与状态持久化保存在容器卷 <code class="bg-slate-100 px-1.5 py-0.5 rounded">/app/data/store.json</code>，关闭网页后仍持续巡检推送。</p>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button onclick="checkAllNow()" id="checkAllBtn" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm">
-            🔄 立即全量巡检
-          </button>
-          <button onclick="fetchState()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium">
-            刷新列表
-          </button>
-        </div>
-      </div>
-
-      <!-- 快速添加监控栏 -->
-      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-wrap items-center gap-3">
-        <input id="quickAddDomain" type="text" placeholder="快速加入监控域名，如 target.com"
-          class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
-        <label class="flex items-center gap-1.5 text-xs text-slate-600">
-          宽限期
-          <input id="quickAddGrace" type="number" min="30" max="45" value="35" class="w-16 px-2 py-1.5 border rounded-lg text-center" /> 天
-        </label>
-        <label class="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-          <input id="quickAddFix" type="checkbox" class="rounded text-blue-600" />
-          强制按自动续费伪延期 (-1年)
-        </label>
-        <button onclick="quickAddMonitored()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium">
-          + 加入监控
-        </button>
-      </div>
-
-      <div id="monitorList" class="grid grid-cols-1 gap-4"></div>
-    </section>
-
-    <!-- ==================== TAB 3: 注册商价格横向对比 ==================== -->
+    <!-- ==================== TAB 2: 注册商价格横向对比 ==================== -->
     <section id="panel-prices" class="tab-panel hidden space-y-5">
       <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
         <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
@@ -163,13 +185,49 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 4: 推送渠道配置 & 日志 ==================== -->
+    <!-- ==================== TAB 3: 后台监控队列（仅管理员可见） ==================== -->
+    <section id="panel-monitor" class="tab-panel hidden space-y-5">
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 class="font-bold text-base text-slate-900">24/7 Docker 后端持久化监控队列</h2>
+          <p class="text-xs text-slate-500 mt-0.5">配置与状态持久化保存在容器卷 <code class="bg-slate-100 px-1.5 py-0.5 rounded">/app/data/store.json</code>，关闭网页后仍持续巡检推送。</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="checkAllNow()" id="checkAllBtn" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm">
+            🔄 立即全量巡检
+          </button>
+          <button onclick="fetchState()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium">
+            刷新列表
+          </button>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-wrap items-center gap-3">
+        <input id="quickAddDomain" type="text" placeholder="快速加入监控域名，如 target.com"
+          class="flex-1 min-w-[200px] px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+        <label class="flex items-center gap-1.5 text-xs text-slate-600">
+          宽限期
+          <input id="quickAddGrace" type="number" min="30" max="45" value="35" class="w-16 px-2 py-1.5 border rounded-lg text-center" /> 天
+        </label>
+        <label class="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+          <input id="quickAddFix" type="checkbox" class="rounded text-blue-600" />
+          强制按自动续费伪延期 (-1年)
+        </label>
+        <button onclick="quickAddMonitored()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium">
+          + 加入监控
+        </button>
+      </div>
+
+      <div id="monitorList" class="grid grid-cols-1 gap-4"></div>
+    </section>
+
+    <!-- ==================== TAB 4: 推送渠道配置 & 安全设置 & 日志（仅管理员可见） ==================== -->
     <section id="panel-notify" class="tab-panel hidden space-y-6">
       <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
             <h2 class="font-bold text-base">多渠道告警推送与定时巡检设置</h2>
-            <p class="text-xs text-slate-500 mt-0.5">当监控域名进入赎回期、删除等待期、状态发生变更或变为 404 可注册时，后端自动实时推送。</p>
+            <p class="text-xs text-slate-500 mt-0.5">已保存的密钥/Webhook 均脱敏显示为 <code class="bg-slate-100 px-1 rounded">********</code>，保存时保持不变会自动保留原值，清空则清除原值。</p>
           </div>
           <div class="flex items-center gap-2">
             <button onclick="testNotify()" id="testNotifyBtn" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium">
@@ -181,7 +239,6 @@
           </div>
         </div>
 
-        <!-- 巡检周期 -->
         <div class="flex flex-wrap items-center gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 text-sm">
           <span class="font-medium text-slate-700">⏱ 后台自动巡检间隔：</span>
           <input id="cfgInterval" type="number" min="5" max="1440" value="30" class="w-24 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-center font-semibold" />
@@ -189,7 +246,6 @@
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <!-- 1. 邮箱 SMTP -->
           <div class="p-4 rounded-xl border border-slate-200 space-y-3">
             <label class="flex items-center justify-between cursor-pointer">
               <span class="font-semibold text-sm">📧 邮箱推送 (SMTP)</span>
@@ -199,7 +255,7 @@
               <input id="emHost" placeholder="SMTP 服务器 (如 smtp.qq.com)" class="px-3 py-2 rounded-lg border border-slate-300" />
               <input id="emPort" type="number" placeholder="端口 (465/587)" class="px-3 py-2 rounded-lg border border-slate-300" />
               <input id="emUser" placeholder="发件邮箱账号" class="px-3 py-2 rounded-lg border border-slate-300" />
-              <input id="emPass" type="password" placeholder="授权码 / SMTP 密码" class="px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="emPass" type="password" placeholder="授权码 / SMTP 密码（已配置显示 ********）" class="px-3 py-2 rounded-lg border border-slate-300" />
               <input id="emTo" placeholder="收件邮箱 (多个用逗号隔开)" class="col-span-2 px-3 py-2 rounded-lg border border-slate-300" />
             </div>
             <label class="flex items-center gap-1.5 text-xs text-slate-600">
@@ -207,47 +263,53 @@
             </label>
           </div>
 
-          <!-- 2. 企业微信 -->
           <div class="p-4 rounded-xl border border-slate-200 space-y-3">
             <label class="flex items-center justify-between cursor-pointer">
               <span class="font-semibold text-sm">💬 企业微信群机器人</span>
               <input id="wcEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
             </label>
-            <input id="wcUrl" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
+            <input id="wcUrl" type="password" placeholder="Webhook URL（已保存显示 ********，填入新值覆盖）" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
             <p class="text-xs text-slate-400">在企业微信群 -> 添加群机器人 -> 复制 Webhook 地址即可。</p>
           </div>
 
-          <!-- 3. Telegram Bot -->
           <div class="p-4 rounded-xl border border-slate-200 space-y-3">
             <label class="flex items-center justify-between cursor-pointer">
               <span class="font-semibold text-sm">✈️ Telegram Bot</span>
               <input id="tgEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
             </label>
             <div class="space-y-2 text-xs">
-              <input id="tgToken" placeholder="Bot Token (来自 @BotFather)" class="w-full px-3 py-2 rounded-lg border border-slate-300" />
+              <input id="tgToken" type="password" placeholder="Bot Token（已保存显示 ********）" class="w-full px-3 py-2 rounded-lg border border-slate-300" />
               <input id="tgChatId" placeholder="Chat ID (个人/群组 ID)" class="w-full px-3 py-2 rounded-lg border border-slate-300" />
               <input id="tgApiBase" placeholder="API 地址 (默认 https://api.telegram.org，可填反代)" class="w-full px-3 py-2 rounded-lg border border-slate-300" />
             </div>
           </div>
 
-          <!-- 4. 软糖 / 方糖 Server酱 -->
           <div class="p-4 rounded-xl border border-slate-200 space-y-3">
             <label class="flex items-center justify-between cursor-pointer">
               <span class="font-semibold text-sm">🍬 软糖 / 方糖 (Server酱)</span>
               <input id="scEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
             </label>
-            <input id="scKey" placeholder="输入 SendKey (自动兼容 Turbo SCT... 与 Server酱3 sctp...)" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
+            <input id="scKey" type="password" placeholder="SendKey（已保存显示 ********，兼容 Turbo & Server酱³）" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
             <p class="text-xs text-slate-400">支持微信服务号/App 实时强提醒，同时兼容 Server酱 Turbo 与 Server酱³。</p>
           </div>
 
-          <!-- 5. 自定义 Webhook -->
           <div class="p-4 rounded-xl border border-slate-200 space-y-3 md:col-span-2">
             <label class="flex items-center justify-between cursor-pointer">
               <span class="font-semibold text-sm">🔗 自定义 Webhook (POST JSON)</span>
               <input id="whEnabled" type="checkbox" class="w-4 h-4 rounded text-blue-600" />
             </label>
-            <input id="whUrl" placeholder="https://your-hook.example.com/notify (兼容 Bark/Gotify/飞书/钉钉中转)" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
+            <input id="whUrl" type="password" placeholder="Webhook URL（已保存显示 ********，兼容 Bark/Gotify/飞书/钉钉中转）" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs" />
           </div>
+        </div>
+      </div>
+
+      <!-- 管理员密码修改区 -->
+      <div id="changePwdCard" class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-3">
+        <h3 class="font-bold text-sm text-slate-900">🔐 修改后台管理员密码</h3>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+          <input id="oldPwdInput" type="password" placeholder="当前原密码" class="px-3 py-2 rounded-lg border border-slate-300" />
+          <input id="newPwdInput" type="password" placeholder="新密码（至少 6 位）" class="px-3 py-2 rounded-lg border border-slate-300" />
+          <button onclick="changePassword()" class="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-medium">更新管理员密码</button>
         </div>
       </div>
 
@@ -266,14 +328,11 @@
   </main>
 
   <script>
-    // =========================================================
-    // 全局状态与工具
-    // =========================================================
     const USD_TO_CNY = 7.25;
     let currency = 'CNY';
     let currentResult = null;
     let appState = { settings: {}, domains: [], logs: [] };
-    let adminPassword = localStorage.getItem('ddm_admin_pwd') || '';
+    let authInfo = { authenticated: false, password_configured: true, managed_by_env: false, require_login_for_all: false };
 
     function showToast(msg, isError = false) {
       const el = document.getElementById('toast');
@@ -286,28 +345,143 @@
 
     async function apiFetch(path, options = {}) {
       const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-      if (adminPassword) headers['X-Admin-Password'] = adminPassword;
-      const resp = await fetch(`./api/${path.replace(/^\/+/, '')}`, { ...options, headers });
+      const resp = await fetch(`./api/${path.replace(/^\/+/, '')}`, { credentials: 'same-origin', ...options, headers });
       if (resp.status === 401) {
-        document.getElementById('authBtn').classList.remove('hidden');
-        showToast('需要输入管理密码（请点击右上角输入）', true);
-        throw new Error('Unauthorized');
+        authInfo.authenticated = false;
+        applyAuthUI();
+        openLoginModal();
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || '请先登录管理员后台');
       }
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
       return data;
     }
 
-    function promptPassword() {
-      const pwd = prompt('请输入环境变量 ADMIN_PASSWORD 设置的管理密码：', adminPassword);
-      if (pwd !== null) {
-        adminPassword = pwd;
-        localStorage.setItem('ddm_admin_pwd', pwd);
-        fetchState();
+    // =========================================================
+    // 权限状态与登录 / 首次初始化弹窗控制
+    // =========================================================
+    async function refreshAuthStatus() {
+      try {
+        authInfo = await fetch('./api/auth/status', { credentials: 'same-origin' }).then(r => r.json());
+      } catch (_) {}
+      applyAuthUI();
+      if (authInfo.authenticated) {
+        await fetchState();
+      }
+    }
+
+    function applyAuthUI() {
+      const authed = Boolean(authInfo.authenticated);
+      document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !authed));
+      document.getElementById('loginOpenBtn').classList.toggle('hidden', authed);
+      document.getElementById('logoutBtn').classList.toggle('hidden', !authed);
+      document.getElementById('nextRunBadge').classList.toggle('hidden', !authed);
+      document.getElementById('guestNotice').classList.toggle('hidden', authed || authInfo.require_login_for_all);
+      document.getElementById('changePwdCard').classList.toggle('hidden', !authed || authInfo.managed_by_env);
+
+      // 如果未登录且当前停留在后台标签页，强制切回查询页
+      if (!authed) {
+        const monHidden = document.getElementById('panel-monitor').classList.contains('hidden');
+        const notHidden = document.getElementById('panel-notify').classList.contains('hidden');
+        if (!monHidden || !notHidden) switchTab('query');
+      }
+
+      // 全站登录门禁模式
+      const fullGate = document.getElementById('fullGateOverlay');
+      if (authInfo.require_login_for_all && !authed) {
+        fullGate.classList.remove('hidden');
+        const isSetup = !authInfo.password_configured;
+        document.getElementById('fullGateTitle').textContent = isSetup ? '首次使用：设置管理员密码' : 'DomainDrop Monitor 访问验证';
+        document.getElementById('fullGateDesc').textContent = isSetup
+          ? '检测到尚未配置管理员密码，请立即设置（至少 6 位），设置后所有后台任务与推送配置将受密码保护。'
+          : '已启用全站隐私保护，请输入管理员密码后继续。';
+        document.getElementById('fullGatePwdConfirm').classList.toggle('hidden', !isSetup);
+      } else {
+        fullGate.classList.add('hidden');
+      }
+    }
+
+    function openLoginModal() {
+      const isSetup = !authInfo.password_configured;
+      document.getElementById('modalAuthTitle').textContent = isSetup ? '🔐 首次使用：初始化管理员密码' : '🔐 管理员登录';
+      document.getElementById('modalAuthDesc').textContent = isSetup
+        ? '尚未设置管理员密码，请设置一个至少 6 位的密码。设置完成后即可解锁后台监控与推送配置。'
+        : '登录后可查看和管理后台监控队列、推送通道与巡检日志。';
+      document.getElementById('modalAuthBtn').textContent = isSetup ? '设置密码并登录' : '登录后台';
+      document.getElementById('modalPwdConfirm').classList.toggle('hidden', !isSetup);
+      document.getElementById('modalPwd').value = '';
+      document.getElementById('modalPwdConfirm').value = '';
+      document.getElementById('loginModal').classList.remove('hidden');
+      setTimeout(() => document.getElementById('modalPwd').focus(), 50);
+    }
+
+    function closeLoginModal() {
+      document.getElementById('loginModal').classList.add('hidden');
+    }
+
+    async function submitAuth(mode) {
+      const pwd = document.getElementById(mode === 'full' ? 'fullGatePwd' : 'modalPwd').value;
+      const pwd2 = document.getElementById(mode === 'full' ? 'fullGatePwdConfirm' : 'modalPwdConfirm').value;
+      const isSetup = !authInfo.password_configured;
+
+      if (!pwd) return showToast('请输入密码', true);
+      if (isSetup) {
+        if (pwd.length < 6) return showToast('密码长度至少为 6 位', true);
+        if (pwd !== pwd2) return showToast('两次输入的密码不一致', true);
+      }
+
+      try {
+        const endpoint = isSetup ? './api/auth/setup' : './api/auth/login';
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: pwd })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || '验证失败');
+        closeLoginModal();
+        showToast(isSetup ? '管理员密码初始化成功，已进入后台！' : '管理员登录成功！');
+        await refreshAuthStatus();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function doLogout() {
+      await fetch('./api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      appState = { settings: {}, domains: [], logs: [] };
+      document.getElementById('monitorList').innerHTML = '';
+      document.getElementById('logsContainer').innerHTML = '';
+      showToast('已安全退出管理员后台');
+      await refreshAuthStatus();
+    }
+
+    async function changePassword() {
+      const old_password = document.getElementById('oldPwdInput').value;
+      const new_password = document.getElementById('newPwdInput').value;
+      if (!old_password || new_password.length < 6) {
+        return showToast('请输入当前原密码及至少 6 位的新密码', true);
+      }
+      try {
+        await apiFetch('auth/change-password', {
+          method: 'POST',
+          body: JSON.stringify({ old_password, new_password })
+        });
+        document.getElementById('oldPwdInput').value = '';
+        document.getElementById('newPwdInput').value = '';
+        showToast('管理员密码已更新，其他设备的旧登录态将自动失效');
+      } catch (e) {
+        showToast(e.message, true);
       }
     }
 
     function switchTab(tab) {
+      if ((tab === 'monitor' || tab === 'notify') && !authInfo.authenticated) {
+        openLoginModal();
+        return;
+      }
       document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
       document.getElementById(`panel-${tab}`).classList.remove('hidden');
       document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -491,6 +665,11 @@
 
     async function addCurrentToMonitor() {
       if (!currentResult) return;
+      if (!authInfo.authenticated) {
+        showToast('请先登录管理员后台再添加监控任务', true);
+        openLoginModal();
+        return;
+      }
       if (currentResult.isDemo) {
         return showToast('当前为模拟演示域名，请输入您的真实域名查询后再加入监控', true);
       }
@@ -543,7 +722,6 @@
         ` : ''}
 
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          <!-- 左侧核心信息 -->
           <div class="lg:col-span-2 bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-5">
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -558,7 +736,6 @@
               </button>
             </div>
 
-            <!-- 5阶段进度条 -->
             <div class="grid grid-cols-5 gap-2">
               ${steps.map(s => {
                 const active = lc.phase_step === s.idx;
@@ -572,7 +749,6 @@
               }).join('')}
             </div>
 
-            <!-- 释放窗口高亮卡片 -->
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <div class="text-xs text-slate-500">真实/校正到期日</div>
@@ -593,7 +769,6 @@
 
             <p class="text-sm text-slate-700 bg-slate-50 p-3.5 rounded-xl border border-slate-200/70">${lc.summary}</p>
 
-            <!-- EPP 状态与详细信息 -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div>
                 <div class="font-semibold text-slate-700 mb-2">EPP 域名状态码</div>
@@ -618,7 +793,6 @@
             </div>
           </div>
 
-          <!-- 右侧参数微调 -->
           <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4">
             <h3 class="font-bold text-sm text-slate-900">🎛️ 释放时间推演微调</h3>
             <label class="flex items-center justify-between p-3 rounded-xl bg-amber-50/70 border border-amber-200 cursor-pointer">
@@ -657,9 +831,10 @@
     }
 
     // =========================================================
-    // 2. 后台监控列表管理
+    // 2. 后台监控列表管理（仅管理员）
     // =========================================================
     async function fetchState() {
+      if (!authInfo.authenticated) return;
       try {
         const data = await apiFetch('state');
         appState = data;
@@ -669,7 +844,7 @@
         populateSettingsForm();
         renderLogs();
       } catch (e) {
-        if (e.message !== 'Unauthorized') showToast('加载后台状态失败：' + e.message, true);
+        showToast(e.message, true);
       }
     }
 
@@ -839,7 +1014,7 @@
     }
 
     // =========================================================
-    // 4. 推送配置 & 日志
+    // 4. 推送配置 & 日志（仅管理员）
     // =========================================================
     function populateSettingsForm() {
       const s = appState.settings || {};
@@ -968,11 +1143,7 @@
     (async () => {
       renderPrices();
       loadDemo('pseudo_renew');
-      try {
-        const auth = await fetch('./api/auth/status').then(r => r.json());
-        if (auth.password_required) document.getElementById('authBtn').classList.remove('hidden');
-      } catch (_) {}
-      fetchState();
+      await refreshAuthStatus();
     })();
   </script>
 </body>

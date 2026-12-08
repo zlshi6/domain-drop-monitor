@@ -1,16 +1,17 @@
 services:
   domain-drop-monitor:
-    image: zlshi/domain-drop-monitor:latest
-    # 如需本地直接构建，可取消下面这行注释并执行 docker compose up -d --build
-    # build: .
+    # 将 IMAGE_TAG 替换为 GitHub Actions 自动生成的日期标签，例如 20261208 或 20261208-3
+    image: zlshi/domain-drop-monitor:${IMAGE_TAG:-20261208}
     container_name: domain-drop-monitor
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       - TZ=Asia/Shanghai
       - PORT=8080
-      # 可选：设置网页访问密码（留空则无需登录）
+      # 管理员密码：强烈建议直接在此设置；若留空，首次点击「管理员登录」时会在网页强制引导初始化密码（绝不裸奔）
       - ADMIN_PASSWORD=
+      # 设为 true 时，整个网页（含域名查询与比价）必须登录后才能打开；设为 false 则仅保护后台监控/推送配置/日志
+      - REQUIRE_LOGIN_FOR_ALL=false
     volumes:
       - ./data:/app/data

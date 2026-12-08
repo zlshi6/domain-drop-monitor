@@ -1,36 +1,52 @@
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import smtplib
 import socket
 import threading
-import hashlib
+import time
 from datetime import datetime, timedelta, timezone
-from email.mime.text import MIMEText
 from email.header import Header as EmailHeader
+from email.mime.text import MIMEText
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 # =========================================================
-# 基础配置与持久化存储
+# 基础配置、持久化存储与安全认证设置
 # =========================================================
 TZ_CN = timezone(timedelta(hours=8))
 DATA_DIR = Path(os.getenv("DATA_DIR", "./data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 STORE_FILE = DATA_DIR / "store.json"
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+
+ENV_ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+REQUIRE_LOGIN_FOR_ALL = os.getenv("REQUIRE_LOGIN_FOR_ALL", "false").strip().lower() in ("1", "true", "yes", "on")
+SESSION_COOKIE_NAME = "ddm_session"
+SESSION_TTL_SECONDS = 7 * 24 * 3600  # 登录态 7 天有效
+MASK_TOKEN = "********"
 
 store_lock = threading.RLock()
+login_attempts_lock = threading.Lock()
+login_attempts: Dict[str, List[float]] = {}  # ip -> [timestamps]
 
 DEFAULT_STORE: Dict[str, Any] = {
+    "auth": {
+        "session_secret": "",
+        "password_salt": "",
+        "password_hash": "",
+    },
     "settings": {
         "check_interval_minutes": 30,
         "notify": {
@@ -79,13 +95,27 @@ def now_str() -> str:
 def load_store() -> Dict[str, Any]:
     with store_lock:
         if not STORE_FILE.exists():
-            save_store(DEFAULT_STORE)
-            return json.loads(json.dumps(DEFAULT_STORE))
+            data = json.loads(json.dumps(DEFAULT_STORE))
+            data["auth"]["session_secret"] = secrets.token_hex(32)
+            save_store(data)
+            return data
         try:
             data = json.loads(STORE_FILE.read_text(encoding="utf-8"))
         except Exception:
             data = json.loads(json.dumps(DEFAULT_STORE))
-        # 补全缺失字段
+
+        changed = False
+        if "auth" not in data or not isinstance(data["auth"], dict):
+            data["auth"] = dict(DEFAULT_STORE["auth"])
+            changed = True
+        for k, v in DEFAULT_STORE["auth"].items():
+            if k not in data["auth"]:
+                data["auth"][k] = v
+                changed = True
+        if not data["auth"].get("session_secret"):
+            data["auth"]["session_secret"] = secrets.token_hex(32)
+            changed = True
+
         data.setdefault("settings", {})
         data["settings"].setdefault("check_interval_minutes", 30)
         data["settings"].setdefault("notify", {})
@@ -95,6 +125,9 @@ def load_store() -> Dict[str, Any]:
                 data["settings"]["notify"][k].setdefault(sub_k, sub_v)
         data.setdefault("domains", [])
         data.setdefault("logs", [])
+
+        if changed:
+            save_store(data)
         return data
 
 
@@ -102,6 +135,10 @@ def save_store(data: Dict[str, Any]) -> None:
     with store_lock:
         tmp = STORE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
         tmp.replace(STORE_FILE)
 
 
@@ -119,6 +156,159 @@ def append_log(level: str, domain: str, message: str) -> None:
         )
         data["logs"] = data["logs"][:200]
         save_store(data)
+
+
+# =========================================================
+# 密码哈希、防爆破限流、签名 Session Cookie 与敏感字段脱敏
+# =========================================================
+def hash_password(password: str, salt: Optional[str] = None) -> Tuple[str, str]:
+    salt_hex = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 120_000)
+    return salt_hex, dk.hex()
+
+
+def is_password_configured(store: Optional[Dict[str, Any]] = None) -> bool:
+    if ENV_ADMIN_PASSWORD:
+        return True
+    s = store or load_store()
+    return bool(s.get("auth", {}).get("password_hash"))
+
+
+def verify_password(candidate: str, store: Optional[Dict[str, Any]] = None) -> bool:
+    if not candidate:
+        return False
+    if ENV_ADMIN_PASSWORD:
+        return hmac.compare_digest(candidate, ENV_ADMIN_PASSWORD)
+    s = store or load_store()
+    auth = s.get("auth", {})
+    salt = auth.get("password_salt", "")
+    stored_hash = auth.get("password_hash", "")
+    if not salt or not stored_hash:
+        return False
+    _, calc_hash = hash_password(candidate, salt)
+    return hmac.compare_digest(calc_hash, stored_hash)
+
+
+def get_session_secret(store: Optional[Dict[str, Any]] = None) -> str:
+    s = store or load_store()
+    base = s.get("auth", {}).get("session_secret", "fallback")
+    # 将当前密码摘要混入签名密钥：改密码后旧 Session 自动全部失效
+    pwd_fp = hashlib.sha256(ENV_ADMIN_PASSWORD.encode("utf-8")).hexdigest()[:16] if ENV_ADMIN_PASSWORD else s.get("auth", {}).get("password_hash", "")[:16]
+    return f"{base}:{pwd_fp}"
+
+
+def create_session_token(store: Optional[Dict[str, Any]] = None) -> str:
+    exp = int(time.time()) + SESSION_TTL_SECONDS
+    nonce = secrets.token_hex(8)
+    payload = f"{exp}.{nonce}"
+    sig = hmac.new(get_session_secret(store).encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    raw = f"{payload}.{sig}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def verify_session_token(token: Optional[str], store: Optional[Dict[str, Any]] = None) -> bool:
+    if not token or not is_password_configured(store):
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        exp_str, nonce, sig = decoded.split(".", 2)
+        if int(exp_str) < int(time.time()):
+            return False
+        payload = f"{exp_str}.{nonce}"
+        expected = hmac.new(get_session_secret(store).encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, expected)
+    except Exception:
+        return False
+
+
+def get_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def check_login_rate_limit(ip: str) -> None:
+    now_ts = time.time()
+    window = 300.0  # 5 分钟窗口
+    with login_attempts_lock:
+        recent = [t for t in login_attempts.get(ip, []) if now_ts - t < window]
+        login_attempts[ip] = recent
+        if len(recent) >= 5:
+            raise HTTPException(status_code=429, detail="连续密码错误次数过多，请 5 分钟后再试")
+
+
+def record_failed_login(ip: str) -> None:
+    with login_attempts_lock:
+        login_attempts.setdefault(ip, []).append(time.time())
+
+
+def clear_failed_login(ip: str) -> None:
+    with login_attempts_lock:
+        login_attempts.pop(ip, None)
+
+
+def is_authenticated(request: Request, x_admin_password: Optional[str] = None) -> bool:
+    store = load_store()
+    if not is_password_configured(store):
+        return False
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if verify_session_token(cookie_token, store):
+        return True
+    # 兼容脚本通过 Header 传管理员密码调用 API
+    if x_admin_password and verify_password(x_admin_password, store):
+        return True
+    return False
+
+
+def require_admin(request: Request, x_admin_password: Optional[str] = None) -> None:
+    if not is_authenticated(request, x_admin_password):
+        raise HTTPException(status_code=401, detail="需要管理员登录后才能访问后台监控与推送配置")
+
+
+def mask_secret_value(val: str) -> str:
+    return MASK_TOKEN if (val or "").strip() else ""
+
+
+SECRET_NOTIFY_FIELDS = (
+    ("email", "smtp_pass"),
+    ("wecom", "webhook_url"),
+    ("telegram", "bot_token"),
+    ("serverchan", "sendkey"),
+    ("webhook", "url"),
+)
+
+
+def sanitize_settings_for_client(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """返回给前端时将敏感凭据脱敏为 ********，避免明文暴露在浏览器中。"""
+    safe = json.loads(json.dumps(settings))
+    notify = safe.get("notify", {})
+    for channel, field in SECRET_NOTIFY_FIELDS:
+        if channel in notify and field in notify[channel]:
+            raw_val = notify[channel].get(field, "")
+            notify[channel][field] = mask_secret_value(raw_val)
+            notify[channel][f"has_{field}"] = bool((raw_val or "").strip())
+    return safe
+
+
+def merge_notify_secrets(existing_notify: Dict[str, Any], incoming_notify: Dict[str, Any]) -> Dict[str, Any]:
+    """保存设置时：若前端传回 ******** 掩码占位符，则保留后端原密钥不覆盖；若传空字符串则清空。"""
+    merged = json.loads(json.dumps(existing_notify))
+    for channel, default_cfg in DEFAULT_STORE["settings"]["notify"].items():
+        if channel not in incoming_notify or not isinstance(incoming_notify[channel], dict):
+            continue
+        merged.setdefault(channel, dict(default_cfg))
+        for k, v in incoming_notify[channel].items():
+            if k.startswith("has_"):
+                continue
+            merged[channel][k] = v
+
+    for channel, field in SECRET_NOTIFY_FIELDS:
+        if channel in incoming_notify and isinstance(incoming_notify[channel], dict):
+            inc_val = incoming_notify[channel].get(field)
+            if inc_val == MASK_TOKEN:
+                merged[channel][field] = existing_notify.get(channel, {}).get(field, "")
+    return merged
 
 
 # =========================================================
@@ -169,7 +359,6 @@ def subtract_one_year(dt: datetime) -> datetime:
     try:
         return dt.replace(year=dt.year - 1)
     except ValueError:
-        # 处理 2 月 29 日
         return dt.replace(year=dt.year - 1, day=28)
 
 
@@ -182,9 +371,6 @@ def evaluate_lifecycle(
     custom_expiry: Optional[str] = None,
     last_changed_str: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """
-    计算域名生命周期阶段、自动续费伪延期(+1年)识别、最早/最晚释放日期及拍卖风险。
-    """
     grace_days = max(30, min(45, int(grace_days or 35)))
     norm_statuses = [normalize_status(s) for s in (statuses or [])]
     today = now_cn()
@@ -221,11 +407,9 @@ def evaluate_lifecycle(
     pseudo_renew_suspected = False
     if raw_dt and not custom_expiry:
         days_until_raw = (raw_dt - today).days
-        # 如果到期日在 260~400 天后（约明年此时）且状态含 clientHold / serverHold / autoRenewPeriod
         if 260 <= days_until_raw <= 400 and has_hold_or_autorenew:
             pseudo_renew_suspected = True
 
-    # 若调用方未显式指定 auto_renew_fix，则在命中伪延期特征时自动启用
     apply_fix = pseudo_renew_suspected if auto_renew_fix is None else bool(auto_renew_fix)
     effective_dt = subtract_one_year(raw_dt) if (raw_dt and apply_fix and not custom_expiry) else raw_dt
 
@@ -265,7 +449,6 @@ def evaluate_lifecycle(
     latest_drop_dt = redemption_end_max + timedelta(days=5)
     target_drop_dt = redemption_end_target + timedelta(days=5)
 
-    # 如果状态已明确处于 pendingDelete 或 redemptionPeriod，优先用 last_changed 校准窗口
     changed_dt = parse_iso_date(last_changed_str)
     if has_pending_delete:
         phase = "pending_delete"
@@ -306,7 +489,7 @@ def evaluate_lifecycle(
         phase = "redemption"
         phase_label = f"预计处于赎回期阶段 (已过期 {days_expired} 天)"
         phase_step = 3
-        summary = f"按时间推算已进入或临近赎回期，请密切留意状态是否变为 redemptionPeriod。"
+        summary = "按时间推算已进入或临近赎回期，请密切留意状态是否变为 redemptionPeriod。"
     else:
         phase = "pending_delete"
         phase_label = f"临近删除/释放窗口 (已过期 {days_expired} 天)"
@@ -356,7 +539,6 @@ def extract_registrar(entities: List[Dict[str, Any]]) -> str:
 
 
 def whois_fallback_query(domain: str) -> Optional[Dict[str, Any]]:
-    """当 RDAP 不可用时，通过 IANA WHOIS (port 43) 进行兜底解析。"""
     def raw_socket_query(server: str, query: str) -> str:
         with socket.create_connection((server, 43), timeout=8) as s:
             s.sendall((query + "\r\n").encode("utf-8"))
@@ -532,9 +714,9 @@ def send_notifications(title: str, content_md: str, payload_extra: Optional[Dict
             )
             j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
             ok = r.status_code == 200 and j.get("errcode", 0) == 0
-            results["wecom"] = {"ok": ok, "msg": "发送成功" if ok else f"HTTP {r.status_code}: {r.text[:160]}"}
+            results["wecom"] = {"ok": ok, "msg": "发送成功" if ok else f"HTTP {r.status_code}"}
         except Exception as e:
-            results["wecom"] = {"ok": False, "msg": str(e)}
+            results["wecom"] = {"ok": False, "msg": type(e).__name__}
 
     # 3. Telegram Bot
     tg = cfg.get("telegram", {})
@@ -549,9 +731,9 @@ def send_notifications(title: str, content_md: str, payload_extra: Optional[Dict
             )
             j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
             ok = r.status_code == 200 and j.get("ok", False)
-            results["telegram"] = {"ok": ok, "msg": "发送成功" if ok else f"HTTP {r.status_code}: {r.text[:160]}"}
+            results["telegram"] = {"ok": ok, "msg": "发送成功" if ok else f"HTTP {r.status_code}"}
         except Exception as e:
-            results["telegram"] = {"ok": False, "msg": str(e)}
+            results["telegram"] = {"ok": False, "msg": type(e).__name__}
 
     # 4. 软糖 / 方糖 (Server酱 Turbo & Server酱3 自动兼容)
     sc = cfg.get("serverchan", {})
@@ -566,9 +748,9 @@ def send_notifications(title: str, content_md: str, payload_extra: Optional[Dict
             r = httpx.post(url, data={"title": title, "desp": content_md}, timeout=10.0)
             j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
             ok = r.status_code == 200 and j.get("code", 0) == 0
-            results["serverchan"] = {"ok": ok, "msg": "发送成功" if ok else f"HTTP {r.status_code}: {r.text[:160]}"}
+            results["serverchan"] = {"ok": ok, "msg": "发送成功" if ok else f"HTTP {r.status_code}"}
         except Exception as e:
-            results["serverchan"] = {"ok": False, "msg": str(e)}
+            results["serverchan"] = {"ok": False, "msg": type(e).__name__}
 
     # 5. 自定义 Webhook
     wh = cfg.get("webhook", {})
@@ -577,9 +759,9 @@ def send_notifications(title: str, content_md: str, payload_extra: Optional[Dict
             body = {"title": title, "content": content_md, "timestamp": now_str(), **(payload_extra or {})}
             r = httpx.post(wh["url"].strip(), json=body, timeout=10.0)
             ok = 200 <= r.status_code < 300
-            results["webhook"] = {"ok": ok, "msg": f"HTTP {r.status_code}" if ok else f"HTTP {r.status_code}: {r.text[:160]}"}
+            results["webhook"] = {"ok": ok, "msg": f"HTTP {r.status_code}"}
         except Exception as e:
-            results["webhook"] = {"ok": False, "msg": str(e)}
+            results["webhook"] = {"ok": False, "msg": type(e).__name__}
 
     return results
 
@@ -617,7 +799,6 @@ def check_single_monitored_domain(item: Dict[str, Any]) -> Dict[str, Any]:
     lc = info["lifecycle"]
     new_hash = compute_status_hash(info)
 
-    # 更新监控记录
     item["registrar"] = info.get("registrar") or "-"
     item["raw_expiry"] = lc.get("raw_expiry") or "-"
     item["effective_expiry"] = lc.get("effective_expiry") or "-"
@@ -633,7 +814,6 @@ def check_single_monitored_domain(item: Dict[str, Any]) -> Dict[str, Any]:
     item["last_checked"] = info["checked_at"]
     item["last_status_hash"] = new_hash
 
-    # 判断是否触发推送
     alert_title = None
     alert_level = "INFO"
 
@@ -690,7 +870,6 @@ def run_scheduled_check() -> List[Dict[str, Any]]:
         results.append(res)
     with store_lock:
         fresh = load_store()
-        # 按域名映射写回最新状态，避免并发覆盖期间的新增/删除
         updated_map = {d["domain"]: d for d in domains}
         for i, d in enumerate(fresh["domains"]):
             if d["domain"] in updated_map:
@@ -702,7 +881,7 @@ def run_scheduled_check() -> List[Dict[str, Any]]:
 # =========================================================
 # FastAPI 应用与调度器初始化
 # =========================================================
-app = FastAPI(title="DomainDrop Monitor", version="2.0.0")
+app = FastAPI(title="DomainDrop Monitor", version="2.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -728,7 +907,7 @@ def on_startup():
     reschedule_job(interval)
     if not scheduler.running:
         scheduler.start()
-    append_log("INFO", "SYSTEM", f"服务已启动，后台定时巡检间隔：{interval} 分钟")
+    append_log("INFO", "SYSTEM", f"服务已启动 (v2.1 安全加固版)，后台巡检间隔：{interval} 分钟")
 
 
 @app.on_event("shutdown")
@@ -737,14 +916,22 @@ def on_shutdown():
         scheduler.shutdown(wait=False)
 
 
-def verify_auth(x_admin_password: Optional[str]) -> None:
-    if ADMIN_PASSWORD and (x_admin_password or "") != ADMIN_PASSWORD:
-        raise HTTPException(status_code=401, detail="访问密码错误，请在右上角输入正确的管理密码")
-
-
 # =========================================================
 # Pydantic 请求模型
 # =========================================================
+class LoginReq(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class SetupPasswordReq(BaseModel):
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChangePasswordReq(BaseModel):
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
 class AddDomainReq(BaseModel):
     domain: str
     grace_days: int = Field(default=35, ge=30, le=45)
@@ -766,27 +953,118 @@ class SettingsReq(BaseModel):
 
 
 # =========================================================
-# API 路由
+# 认证与基础 API 路由
 # =========================================================
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "time": now_str()}
+    return {"status": "ok", "version": "2.1.0", "time": now_str()}
 
 
 @app.get("/api/auth/status")
-def auth_status():
-    return {"password_required": bool(ADMIN_PASSWORD)}
+def auth_status(request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    store = load_store()
+    return {
+        "authenticated": is_authenticated(request, x_admin_password),
+        "password_configured": is_password_configured(store),
+        "managed_by_env": bool(ENV_ADMIN_PASSWORD),
+        "require_login_for_all": REQUIRE_LOGIN_FOR_ALL,
+    }
 
 
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=SESSION_TTL_SECONDS,
+        path="/",
+    )
+
+
+@app.post("/api/auth/setup")
+def auth_setup(req: SetupPasswordReq, request: Request, response: Response):
+    """首次未设置密码时，在网页端初始化管理员密码（仅允许执行一次）。"""
+    with store_lock:
+        store = load_store()
+        if is_password_configured(store):
+            raise HTTPException(status_code=403, detail="管理员密码已初始化，请直接登录")
+        salt, pwd_hash = hash_password(req.password.strip())
+        store["auth"]["password_salt"] = salt
+        store["auth"]["password_hash"] = pwd_hash
+        save_store(store)
+        token = create_session_token(store)
+
+    _set_session_cookie(response, request, token)
+    append_log("INFO", "AUTH", "管理员已在网页端完成首次密码初始化")
+    return {"ok": True}
+
+
+@app.post("/api/auth/login")
+def auth_login(req: LoginReq, request: Request, response: Response):
+    ip = get_client_ip(request)
+    check_login_rate_limit(ip)
+    store = load_store()
+    if not is_password_configured(store):
+        raise HTTPException(status_code=400, detail="尚未初始化管理员密码，请先设置密码")
+    if not verify_password(req.password, store):
+        record_failed_login(ip)
+        raise HTTPException(status_code=401, detail="管理员密码错误")
+
+    clear_failed_login(ip)
+    token = create_session_token(store)
+    _set_session_cookie(response, request, token)
+    append_log("INFO", "AUTH", f"管理员登录成功 (IP: {ip})")
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(response: Response):
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/auth/change-password")
+def auth_change_password(
+    req: ChangePasswordReq,
+    request: Request,
+    response: Response,
+    x_admin_password: Optional[str] = Header(default=None),
+):
+    require_admin(request, x_admin_password)
+    if ENV_ADMIN_PASSWORD:
+        raise HTTPException(status_code=400, detail="当前密码由环境变量 ADMIN_PASSWORD 托管，请在 docker-compose.yml 中修改后重启容器")
+    with store_lock:
+        store = load_store()
+        if not verify_password(req.old_password, store):
+            raise HTTPException(status_code=401, detail="当前原密码输入错误")
+        salt, pwd_hash = hash_password(req.new_password.strip())
+        store["auth"]["password_salt"] = salt
+        store["auth"]["password_hash"] = pwd_hash
+        save_store(store)
+        token = create_session_token(store)
+
+    _set_session_cookie(response, request, token)
+    append_log("INFO", "AUTH", "管理员已修改后台登录密码")
+    return {"ok": True}
+
+
+# =========================================================
+# 业务 API 路由（后台管理接口全部强制校验登录态）
+# =========================================================
 @app.get("/api/whois")
 def api_whois(
+    request: Request,
     domain: str = Query(..., min_length=3),
     grace_days: int = Query(35, ge=30, le=45),
     auto_renew_fix: Optional[bool] = Query(None),
     custom_expiry: Optional[str] = Query(None),
     x_admin_password: Optional[str] = Header(default=None),
 ):
-    verify_auth(x_admin_password)
+    if REQUIRE_LOGIN_FOR_ALL:
+        require_admin(request, x_admin_password)
     try:
         return query_domain_info(domain, grace_days=grace_days, auto_renew_fix=auto_renew_fix, custom_expiry=custom_expiry)
     except ValueError as e:
@@ -796,13 +1074,13 @@ def api_whois(
 
 
 @app.get("/api/state")
-def api_get_state(x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_get_state(request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     data = load_store()
     job = scheduler.get_job("domain_check_job")
     next_run = job.next_run_time.strftime("%Y-%m-%d %H:%M:%S") if (job and job.next_run_time) else "-"
     return {
-        "settings": data["settings"],
+        "settings": sanitize_settings_for_client(data["settings"]),
         "domains": data["domains"],
         "logs": data["logs"][:100],
         "next_run_time": next_run,
@@ -811,8 +1089,8 @@ def api_get_state(x_admin_password: Optional[str] = Header(default=None)):
 
 
 @app.post("/api/domains")
-def api_add_domain(req: AddDomainReq, x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_add_domain(req: AddDomainReq, request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     domain = re.sub(r"^https?://", "", req.domain.strip().lower()).split("/")[0]
     try:
         info = query_domain_info(
@@ -858,8 +1136,8 @@ def api_add_domain(req: AddDomainReq, x_admin_password: Optional[str] = Header(d
 
 
 @app.patch("/api/domains/{domain}")
-def api_update_domain(domain: str, req: UpdateDomainReq, x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_update_domain(domain: str, req: UpdateDomainReq, request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     domain = domain.strip().lower()
     with store_lock:
         data = load_store()
@@ -876,7 +1154,6 @@ def api_update_domain(domain: str, req: UpdateDomainReq, x_admin_password: Optio
             target["notes"] = req.notes
         save_store(data)
 
-    # 立即按新参数重算刷新一次
     check_single_monitored_domain(target)
     with store_lock:
         data = load_store()
@@ -889,8 +1166,8 @@ def api_update_domain(domain: str, req: UpdateDomainReq, x_admin_password: Optio
 
 
 @app.delete("/api/domains/{domain}")
-def api_delete_domain(domain: str, x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_delete_domain(domain: str, request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     domain = domain.strip().lower()
     with store_lock:
         data = load_store()
@@ -903,8 +1180,8 @@ def api_delete_domain(domain: str, x_admin_password: Optional[str] = Header(defa
 
 
 @app.post("/api/domains/{domain}/check")
-def api_check_one(domain: str, x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_check_one(domain: str, request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     domain = domain.strip().lower()
     with store_lock:
         data = load_store()
@@ -925,19 +1202,19 @@ def api_check_one(domain: str, x_admin_password: Optional[str] = Header(default=
 
 
 @app.post("/api/check-now")
-def api_check_all(x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_check_all(request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     results = run_scheduled_check()
     return {"ok": True, "checked_count": len(results), "results": results}
 
 
 @app.post("/api/settings")
-def api_save_settings(req: SettingsReq, x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_save_settings(req: SettingsReq, request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     with store_lock:
         data = load_store()
         data["settings"]["check_interval_minutes"] = req.check_interval_minutes
-        data["settings"]["notify"] = req.notify
+        data["settings"]["notify"] = merge_notify_secrets(data["settings"].get("notify", {}), req.notify)
         save_store(data)
     reschedule_job(req.check_interval_minutes)
     append_log("INFO", "SYSTEM", f"已更新推送渠道配置，巡检间隔变更为 {req.check_interval_minutes} 分钟")
@@ -945,8 +1222,8 @@ def api_save_settings(req: SettingsReq, x_admin_password: Optional[str] = Header
 
 
 @app.post("/api/notify/test")
-def api_test_notify(x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_test_notify(request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     title = "✅ DomainDrop Monitor 推送通道测试"
     content = (
         f"这是一条来自 Docker 后端服务的测试通知。\n"
@@ -961,8 +1238,8 @@ def api_test_notify(x_admin_password: Optional[str] = Header(default=None)):
 
 
 @app.delete("/api/logs")
-def api_clear_logs(x_admin_password: Optional[str] = Header(default=None)):
-    verify_auth(x_admin_password)
+def api_clear_logs(request: Request, x_admin_password: Optional[str] = Header(default=None)):
+    require_admin(request, x_admin_password)
     with store_lock:
         data = load_store()
         data["logs"] = []

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.env
+data/
+push_local.sh
+*.zip
