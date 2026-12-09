@@ -1,5 +1,5 @@
 # DomainDrop Monitor (v2.1 安全加固 & 日期自动打标版)
-# Author Gemini,LionDragon,2
+# Author Gemini,LionDragon
 ## v2.1 核心升级
 1. **GitHub Actions 自动按北京时间日期打标**：每次推送到 `main` 分支自动产出 `YYYYMMDD` 与 `YYYYMMDD-<run_number>` 双日期标签（默认不覆盖 `latest`）。
 2. **后台彻底隐私隔离（默认防裸奔）**：
