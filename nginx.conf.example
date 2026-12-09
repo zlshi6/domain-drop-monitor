@@ -1,0 +1,78 @@
+# DomainDrop Monitor Nginx 反向代理参考配置
+# 适用场景：宿主机 80/443 端口已被其他站点使用，通过不同域名 (server_name + SNI) 共用 443 端口
+#
+# 使用方式：
+# 1. 复制到宿主机 Nginx 配置目录（二选一）：
+#    - CentOS / RHEL / Alpine / 官方 Nginx: /etc/nginx/conf.d/domain-drop-monitor.conf
+#    - Debian / Ubuntu: /etc/nginx/sites-available/domain-drop-monitor.conf 并软链到 sites-enabled/
+# 2. 将下方的 drop.example.com 与 SSL 证书路径替换为您的实际域名和证书路径
+# 3. 检查配置并重载：sudo nginx -t && sudo systemctl reload nginx
+
+# HTTP (80) 自动跳转到 HTTPS (443)
+# 注意：不要添加 default_server，以免与宿主机已有站点的 80 端口配置冲突
+server {
+    listen 80;
+    listen [::]:80;
+    server_name drop.example.com;
+
+    # 若使用 certbot --webroot 签发或续期证书，可取消以下注释：
+    # location ^~ /.well-known/acme-challenge/ {
+    #     root /var/www/certbot;
+    # }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# HTTPS (443) 反向代理到本机 127.0.0.1:8089
+# 注意：不要添加 default_server，Nginx 会依据 SNI 与 server_name 自动分发不同域名流量
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    # 若宿主机为 Nginx 1.25.1+，可将上面两行改为：
+    # listen 443 ssl;
+    # listen [::]:443 ssl;
+    # http2 on;
+
+    server_name drop.example.com;
+
+    # 标准 Let's Encrypt / Certbot 证书路径占位（请替换为实际域名路径）
+    ssl_certificate     /etc/letsencrypt/live/drop.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/drop.example.com/privkey.pem;
+
+    # 若宿主机 nginx.conf 或其他站点未全局配置 SSL 参数，可保留以下推荐配置
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache shared:DomainDropSSL:10m;
+    ssl_session_timeout 10m;
+
+    # 安全响应头（确认无误后可按需启用 HSTS）
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    # add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # 独立日志（可选）
+    # access_log /var/log/nginx/domain-drop-monitor.access.log;
+    # error_log  /var/log/nginx/domain-drop-monitor.error.log;
+
+    location / {
+        proxy_pass http://127.0.0.1:8089;
+        proxy_http_version 1.1;
+
+        # 透传域名、真实客户端 IP 与 HTTPS 协议头：
+        # - app.py 使用 X-Forwarded-For 进行管理员登录防爆破限流
+        # - app.py 使用 X-Forwarded-Proto 判断是否为 HTTPS，以自动设置 Session Cookie 的 Secure 属性
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 提高读取超时，防止手动触发 /api/check-now 批量巡检时因超过默认 60s 触发 504 超时
+        proxy_connect_timeout 15s;
+        proxy_send_timeout 180s;
+        proxy_read_timeout 180s;
+    }
+}
