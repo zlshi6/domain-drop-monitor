@@ -1,5 +1,10 @@
-# DomainDrop Monitor (v2.1 安全加固 & 日期自动打标版)
+# DomainDrop Monitor (v2.2 站点图标 & Nginx 443 反代优化版)
 # Author Gemini,LionDragon
+
+## v2.2 更新内容
+1. **新增站点 Favicon 图标**：添加 `static/favicon.ico` 并在前端 `<head>` 声明及后端 `/favicon.ico` 路由直出，消除浏览器标签页无图标与 `/favicon.ico` 404 问题。
+2. **宿主机默认端口调整为 `8089`**：`docker-compose.yml` 宿主机映射改为 `127.0.0.1:8089:8080`，避开常见 `8080` 端口冲突，并新增 `nginx.conf.example` 支持多域名共用 `443` 端口反代。
+
 ## v2.1 核心升级
 1. **GitHub Actions 自动按北京时间日期打标**：每次推送到 `main` 分支自动产出 `YYYYMMDD` 与 `YYYYMMDD-<run_number>` 双日期标签（默认不覆盖 `latest`）。
 2. **后台彻底隐私隔离（默认防裸奔）**：

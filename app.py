@@ -881,7 +881,7 @@ def run_scheduled_check() -> List[Dict[str, Any]]:
 # =========================================================
 # FastAPI 应用与调度器初始化
 # =========================================================
-app = FastAPI(title="DomainDrop Monitor", version="2.1.0")
+app = FastAPI(title="DomainDrop Monitor", version="2.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -907,7 +907,7 @@ def on_startup():
     reschedule_job(interval)
     if not scheduler.running:
         scheduler.start()
-    append_log("INFO", "SYSTEM", f"服务已启动 (v2.1 安全加固版)，后台巡检间隔：{interval} 分钟")
+    append_log("INFO", "SYSTEM", f"服务已启动 (v2.2 安全加固版)，后台巡检间隔：{interval} 分钟")
 
 
 @app.on_event("shutdown")
@@ -957,7 +957,7 @@ class SettingsReq(BaseModel):
 # =========================================================
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "version": "2.1.0", "time": now_str()}
+    return {"status": "ok", "version": "2.2.0", "time": now_str()}
 
 
 @app.get("/api/auth/status")
@@ -1250,6 +1250,11 @@ def api_clear_logs(request: Request, x_admin_password: Optional[str] = Header(de
 # 静态前端托管
 STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def serve_favicon():
+    return FileResponse(str(STATIC_DIR / "favicon.ico"), media_type="image/x-icon")
 
 
 @app.get("/")

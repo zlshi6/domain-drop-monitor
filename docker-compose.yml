@@ -1,7 +1,7 @@
 services:
   domain-drop-monitor:
-    # 将 IMAGE_TAG 替换为 GitHub Actions 自动生成的日期标签，例如 20261208 或 20261208-3
-    image: zlshi/domain-drop-monitor:${IMAGE_TAG:-20261208}
+    # 将 IMAGE_TAG 替换为 GitHub Actions 自动生成的日期标签，例如 20261209 或 20261209-3
+    image: zlshi/domain-drop-monitor:${IMAGE_TAG:-20261209}
     container_name: domain-drop-monitor
     restart: unless-stopped
     ports:
